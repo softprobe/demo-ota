@@ -1,0 +1,108 @@
+name: Mobile app builds
+
+on:
+  push:
+    paths:
+      - 'apps/mobile/**'
+      - 'scripts/mobile-backend-smoke.mjs'
+      - '.github/workflows/mobile.yml'
+  pull_request:
+    paths:
+      - 'apps/mobile/**'
+      - 'scripts/mobile-backend-smoke.mjs'
+      - '.github/workflows/mobile.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demo-ota-mobile-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Android app builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platforms;android-35 build-tools;35.0.0 platforms;android-37 build-tools;36.0.0 ndk;27.1.12297006 cmake;3.22.1
+
+      - name: Build native Android app
+        working-directory: apps/mobile/native-android
+        run: ./gradlew --no-daemon assembleDebug
+
+      - name: Set up Node.js 26.7.0
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26.7.0'
+          cache: npm
+          cache-dependency-path: apps/mobile/react-native/package-lock.json
+
+      - name: Check backend smoke script syntax
+        run: node --check scripts/mobile-backend-smoke.mjs
+
+      - name: Install React Native dependencies
+        working-directory: apps/mobile/react-native
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck React Native app
+        working-directory: apps/mobile/react-native
+        run: npm run typecheck
+
+      - name: Generate React Native Android project
+        working-directory: apps/mobile/react-native
+        run: npx expo prebuild --platform android --no-install
+
+      - name: Build React Native Android app
+        working-directory: apps/mobile/react-native/android
+        run: ./gradlew --no-daemon assembleDebug -PreactNativeArchitectures=arm64-v8a
+
+  ios:
+    name: iOS app builds
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js 26.7.0
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26.7.0'
+          cache: npm
+          cache-dependency-path: apps/mobile/react-native/package-lock.json
+
+      - name: Build native iOS app
+        working-directory: apps/mobile/native-ios
+        run: xcodebuild -project NativeTravel.xcodeproj -scheme NativeTravel -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/native-ios-derived" CODE_SIGNING_ALLOWED=NO build
+
+      - name: Install React Native dependencies
+        working-directory: apps/mobile/react-native
+        run: npm ci --no-audit --no-fund
+
+      - name: Generate React Native iOS project
+        working-directory: apps/mobile/react-native
+        run: npx expo prebuild --platform ios --no-install
+
+      - name: Install CocoaPods 1.17.0
+        run: sudo gem install cocoapods --version 1.17.0 --no-document
+
+      - name: Install iOS dependencies
+        working-directory: apps/mobile/react-native/ios
+        run: pod install
+
+      - name: Build React Native iOS app
+        working-directory: apps/mobile/react-native
+        run: xcodebuild -quiet -workspace ios/TravelOTA.xcworkspace -scheme TravelOTA -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/travel-ota-rn-derived" CODE_SIGNING_ALLOWED=NO build

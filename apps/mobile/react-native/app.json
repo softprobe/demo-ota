@@ -1,0 +1,42 @@
+{
+  "expo": {
+		"name": "Travel OTA",
+		"slug": "travel-ota-react-native",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "ios": {
+			"supportsTablet": true,
+			"bundleIdentifier": "dev.demoota.reactnative",
+			"infoPlist": {
+				"NSAppTransportSecurity": {
+					"NSAllowsLocalNetworking": true
+				}
+			}
+    },
+    "android": {
+			"package": "dev.demoota.reactnative",
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      "@react-native-community/datetimepicker",
+			[
+				"expo-build-properties",
+				{
+					"android": {
+						"compileSdkVersion": 37,
+						"targetSdkVersion": 36,
+						"buildToolsVersion": "36.0.0",
+						"usesCleartextTraffic": true
+					}
+				}
+			]
+    ]
+  }
+}

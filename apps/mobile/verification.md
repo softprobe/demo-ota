@@ -1,0 +1,44 @@
+# Mobile booking verification
+
+This record covers mobile travel stories #364 through #367, verified on 2026-11-28.
+Each target searched, selected a returned flight and fare, and submitted fictional traveler data.
+Each target received a successful Java booking and payment response, then displayed its confirmation.
+
+## Shared backend
+
+- Source revision: `6e3ebbc16ae9790633b4f290109fe3db2bbbb846`.
+- Docker image `demo-ota:mobile-6e3ebbc` was built from that revision. Its digest is `sha256:3e4a17991d0fb54fbad517c88fa735166ba4bba57ac2a5caaf1b63689ffc8e8c`.
+- One container served all four apps. Its name is `demo-ota-mobile-java`, its ID is `cc73e7e4cf5a64f0b5511e64feffddfeea84090d7bd463d153be683803aafc2c`, and its host port is `18080`.
+- No changes were made to `services/travel-ota`, `services/ota-sandbox`, or `docker/`.
+  Android emulators used `http://10.0.2.2:18080`. iOS Simulators used `http://127.0.0.1:18080`.
+- `node scripts/mobile-backend-smoke.mjs --base-url http://127.0.0.1:18080` passed twice before the app runs.
+  It exercised the real search, book, and pay APIs.
+- The container's sandbox delivery list recorded the four app booking IDs and confirmation numbers shown below.
+  The list reports sandbox authorizations. Each app received payment `SUCCESS` from the Java API before showing its confirmation.
+
+## App runs
+
+| Target | Runtime and build | Booking evidence |
+| --- | --- | --- |
+| Native Android | Pixel emulator, Android 15, API 35; JDK 21.0.2; Gradle 8.11.1. Build cwd: `apps/mobile/native-android`. Command: `./gradlew assembleDebug` with the Android SDK configured. Installed as `dev.demoota.android`. | Maestro 2.12.1 passed search, selection, booking, payment, and visible confirmation. Confirmation `G01ZOM`, booking `BK1795901815390`. [Screenshot](screenshots/native-android.png). |
+| Native iOS | iPhone 18 Pro Simulator, iOS 27.2; Xcode 27.2; Swift 6.4.2. Build cwd: `apps/mobile/native-ios`. Command: `xcodebuild -project NativeTravel.xcodeproj -scheme NativeTravel -destination 'generic/platform=iOS Simulator' -derivedDataPath build build`. Installed as `dev.demoota.ios`. | Maestro 2.12.1 passed search, selection, booking, payment, and visible confirmation. Confirmation `0W0VXV`, booking `BK1795901966833`. [Screenshot](screenshots/native-ios.png). |
+| React Native Android | Pixel emulator, Android 15, API 35 arm64; Expo SDK 58.1.0; React Native 0.88.1; Node 26.7.0; npm 11.19.0; Java 21. Build cwd: `apps/mobile/react-native/android`. Command: `./gradlew assembleDebug -PreactNativeArchitectures=arm64-v8a` after Expo prebuild, with the Android SDK configured. Metro ran with `npx expo start --dev-client --android`. | `npm run typecheck` passed. Maestro 2.12.1 passed the booking journey. Confirmation `RH58HE`, booking `BK1795903177579`. [Screenshot](screenshots/react-native-android.png). |
+| React Native iOS | iPhone 18 Pro Simulator, iOS 27.2; Expo SDK 58.1.0; React Native 0.88.1; Node 26.7.0; npm 11.19.0; Xcode 27.2; CocoaPods 1.17.0. Build cwd: `apps/mobile/react-native`. Command: `xcodebuild -quiet -workspace ios/TravelOTA.xcworkspace -scheme TravelOTA -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/travel-ota-rn-derived CODE_SIGNING_ALLOWED=NO build`. Installed as `dev.demoota.reactnative`; its JavaScript bundle loaded from Metro on port 8081. | Maestro 2.12.1 passed the booking journey. Confirmation `AECYW9`, booking `BK1795903727782`. [Screenshot](screenshots/react-native-ios.png). |
+
+All apps use the same API contract in [backend-contract.md](backend-contract.md).
+They expose matching accessibility IDs and use the flight and fare IDs returned by search.
+Each app uses the booking ID returned by the booking response for payment.
+Departure dates are dynamic and passenger and payment details are fictional.
+The app directories contain no tracing or recording instrumentation, credentials, or recording configuration.
+
+## GitHub Actions
+
+The `Mobile app builds` workflow builds the native Android, native iOS, React Native Android, and React Native iOS targets when `apps/mobile/` changes. It runs the React Native TypeScript check. These are compile checks; they do not launch UI flows or exercise replay.
+
+## Failure and empty-results behavior
+
+The network and API failure paths preserve the current journey and offer retry.
+The empty state offers a new search date.
+These states were source-reviewed in all three clients. The Android and iOS network-failure retry path was not exercised on a device.
+The hosted provider returned flights for both the expected LHR to CDG query and an unsupported route and date.
+A live empty response could not be induced. The contract describes the source behavior and provider responses in [backend-contract.md](backend-contract.md).
