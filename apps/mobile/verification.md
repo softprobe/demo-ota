@@ -15,6 +15,10 @@ Each target received a successful Java booking and payment response, then displa
   It exercised the real search, book, and pay APIs.
 - The container's sandbox delivery list recorded the four app booking IDs and confirmation numbers shown below.
   The list reports sandbox authorizations. Each app received payment `SUCCESS` from the Java API before showing its confirmation.
+- After the booking runs, the same image was started as a second container for network retry checks.
+  It used the same port and backend code. Its ID was `5570d8515fbbe3490ee22acf6ea090a409d01a75709e88139961301e9cae956e`.
+- One additional smoke run on that second container returned a booking without a valid payment amount or currency.
+  It stopped before payment. This does not change the four recorded successful app bookings, but it shows the hosted provider's booking response can vary.
 
 ## App runs
 
@@ -37,8 +41,11 @@ The `Mobile app builds` workflow builds the native Android, native iOS, React Na
 
 ## Failure and empty-results behavior
 
-The network and API failure paths preserve the current journey and offer retry.
-The empty state offers a new search date.
-These states were source-reviewed in all three clients. The Android and iOS network-failure retry path was not exercised on a device.
+All four apps displayed their network error state while the second container's bridge network was disconnected.
+After reconnecting it, each app retried search and displayed results again.
+Maestro 2.12.1 exercised this on the Android 15 emulator and iOS 27.2 simulator.
+Native Android uses its Retry button; native iOS retries with Search flights; both React Native targets use Try again.
+
+The empty state offers another future departure date, but a live empty result was not observed.
 The hosted provider returned flights for both the expected LHR to CDG query and an unsupported route and date.
-A live empty response could not be induced. The contract describes the source behavior and provider responses in [backend-contract.md](backend-contract.md).
+The contract describes the source behavior and provider responses in [backend-contract.md](backend-contract.md).
