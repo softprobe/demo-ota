@@ -2,6 +2,8 @@ name: Mobile app builds
 
 on:
   push:
+    branches:
+      - main
     paths:
       - 'apps/mobile/**'
       - 'scripts/mobile-backend-smoke.mjs'
