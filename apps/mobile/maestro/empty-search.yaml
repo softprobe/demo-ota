@@ -1,0 +1,13 @@
+appId: dev.demoota.android
+---
+- launchApp:
+    clearState: true
+    arguments:
+      api_base_url: ${TRAVEL_URL}
+- tapOn: { id: searchFlights }
+- extendedWaitUntil:
+    visible: No flights found
+    timeout: 15000
+- takeScreenshot: empty-results
+- tapOn: { id: change-date }
+- assertVisible: { id: searchFlights }

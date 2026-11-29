@@ -54,7 +54,9 @@ import java.time.format.DateTimeFormatter
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { TravelOtaApp() }
+        val debugBuild = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+        val apiUrl = if (debugBuild) intent.getStringExtra("api_base_url") else null
+        setContent { TravelOtaApp(apiUrl ?: TravelApi.BASE_URL) }
     }
 }
 
@@ -70,8 +72,8 @@ private sealed interface BookingScreen {
 
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
-private fun TravelOtaApp() {
-    val api = remember { TravelApi() }
+private fun TravelOtaApp(apiUrl: String) {
+    val api = remember(apiUrl) { TravelApi(apiUrl) }
     val scope = rememberCoroutineScope()
     var screen by remember { mutableStateOf<BookingScreen>(BookingScreen.Search) }
     var isBusy by remember { mutableStateOf(false) }

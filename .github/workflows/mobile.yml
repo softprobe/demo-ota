@@ -7,11 +7,13 @@ on:
     paths:
       - 'apps/mobile/**'
       - 'scripts/mobile-backend-smoke.mjs'
+      - 'scripts/mobile-booking-test.mjs'
       - '.github/workflows/mobile.yml'
   pull_request:
     paths:
       - 'apps/mobile/**'
       - 'scripts/mobile-backend-smoke.mjs'
+      - 'scripts/mobile-booking-test.mjs'
       - '.github/workflows/mobile.yml'
 
 permissions:
@@ -52,8 +54,10 @@ jobs:
           cache: npm
           cache-dependency-path: apps/mobile/react-native/package-lock.json
 
-      - name: Check backend smoke script syntax
-        run: node --check scripts/mobile-backend-smoke.mjs
+      - name: Check mobile test script syntax
+        run: |
+          node --check scripts/mobile-backend-smoke.mjs
+          node --check scripts/mobile-booking-test.mjs
 
       - name: Install React Native dependencies
         working-directory: apps/mobile/react-native

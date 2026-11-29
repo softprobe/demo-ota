@@ -21,12 +21,18 @@ enum TravelAPIError: LocalizedError {
 }
 
 struct TravelAPIClient {
-    private let baseURL = URL(string: "http://127.0.0.1:18080")!
+    private let baseURL: URL
     private let session: URLSession
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
     init(session: URLSession = .shared) {
+        let defaultURL = URL(string: "http://127.0.0.1:18080")!
+        #if DEBUG
+        baseURL = UserDefaults.standard.string(forKey: "API_BASE_URL").flatMap(URL.init(string:)) ?? defaultURL
+        #else
+        baseURL = defaultURL
+        #endif
         self.session = session
     }
 
