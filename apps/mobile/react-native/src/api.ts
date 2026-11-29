@@ -9,9 +9,16 @@ import type {
 	PaymentResponse,
 } from "./types";
 
-const API_BASE_URL = Platform.OS === "android"
+const defaultBaseUrl = Platform.OS === "android"
 	? "http://10.0.2.2:18080"
 	: "http://127.0.0.1:18080";
+
+const configuredBaseUrl = __DEV__ ? process.env.EXPO_PUBLIC_TRAVEL_API_URL : undefined;
+const API_BASE_URL = configuredBaseUrl
+	? Platform.OS === "android"
+		? configuredBaseUrl.replace("127.0.0.1", "10.0.2.2")
+		: configuredBaseUrl
+	: defaultBaseUrl;
 
 type JsonRecord = Record<string, unknown>;
 

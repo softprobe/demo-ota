@@ -139,7 +139,7 @@ data class PaymentResponse(
     val transactionId: String,
 )
 
-class TravelApi {
+class TravelApi(private val baseUrl: String) {
     suspend fun searchFlights(request: FlightSearchRequest): List<FlightOption> = withContext(Dispatchers.IO) {
         val response = post("/api/flights/search", request.toJson())
         val flights = response.optJSONArray("flights") ?: throw IOException("Search response did not include flights.")
@@ -155,7 +155,7 @@ class TravelApi {
     }
 
     private fun post(path: String, body: JSONObject): JSONObject {
-        val connection = URL("$BASE_URL$path").openConnection() as HttpURLConnection
+        val connection = URL("$baseUrl$path").openConnection() as HttpURLConnection
         connection.requestMethod = "POST"
         connection.connectTimeout = 20_000
         connection.readTimeout = 90_000

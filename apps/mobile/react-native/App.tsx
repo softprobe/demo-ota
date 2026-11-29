@@ -352,10 +352,10 @@ function App() {
 		return (
 			<>
 				<SectionTitle eyebrow="Flight search" title="Available flights" detail={`${formatDepartureDate(departureDate)} · LHR to CDG`} testID="availableFlights" />
-				{flights.map((flight) => {
+				{flights.map((flight, index) => {
 					const lowestFare = flight.fareOptions.reduce((lowest, fare) => fare.price < lowest.price ? fare : lowest);
 					return (
-						<View key={flight.flightId}>
+						<View key={`${flight.flightId}-${index}`}>
 							<FlightSummary flight={flight} date={departureDate} fare={lowestFare} />
 							<View style={styles.cardButton}><Button label="Select flight" testID="selectFlight" onPress={() => setStage({ kind: "fares", flights, flight })} /></View>
 						</View>
