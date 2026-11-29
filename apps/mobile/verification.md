@@ -52,20 +52,23 @@ The contract describes the source behavior and provider responses in [backend-co
 
 ## Four-app matrix rerun, 2026-11-29
 
-The pytest-native selection passed all four app bookings and the native Android
-empty-results case against one unmodified Java backend image. The test-only empty
-response fixture was used only for the empty-results case; the four bookings used
-the Java backend and its real booking/payment APIs.
+The workspace pytest selection passed all four app bookings and the native Android
+empty-results case against one unchanged Java backend image. The Maestro flows and
+runner live with the workspace E2E tests, not in the demo app repository. The
+harness copied the app sources into a temporary build directory; it did not write
+build artifacts or tests into the source checkout. The test-only empty response
+fixture was used only for the empty-results case; the four bookings used the Java
+backend and its real booking/payment APIs.
 
-- Command: `ANDROID_HOME=… ANDROID_SDK_ROOT=… ANDROID_SERIAL=emulator-5554 IOS_SIMULATOR_UDID=9FE49BBE-A67B-4A8D-AEBB-3CCF81A41B8C make blackbox-e2e ENV=local BLACKBOX_SUITE=mobile_travel_booking`.
-- Backend image digest: `sha256:0e8dffcd4a1502104dc62bad9cecae944b23115d6c48329cb180a8e1b0f4fd96`.
-- One backend container: `6494be537ae319e4d7cca74130c20877136863690b7cb2c7116ec57e5aeaa924`, host port `61412`.
-- Result: `1 passed, 78 deselected` in 806.99 seconds.
-- Native Android, emulator `emulator-5554`: booking `BK1795943693467`, confirmation `ZZED0R`. [Current screenshot](screenshots/native-android.png).
-- Native iOS, simulator `9FE49BBE-A67B-4A8D-AEBB-3CCF81A41B8C`: booking `BK1795943870183`, confirmation `7OVS6J`. [Current screenshot](screenshots/native-ios.png).
-- React Native Android, emulator `emulator-5554`: booking `BK1795944067526`, confirmation `3WF1YG`. [Current screenshot](screenshots/react-native-android.png).
-- React Native iOS, simulator `9FE49BBE-A67B-4A8D-AEBB-3CCF81A41B8C`: booking `BK1795944358956`, confirmation `KX1ZAT`. [Current screenshot](screenshots/react-native-ios.png).
+- Command: `DEMO_OTA_DIR=<read-only app source> ANDROID_HOME=… ANDROID_SDK_ROOT=… ANDROID_SERIAL=emulator-5554 IOS_SIMULATOR_UDID=9FE49BBE-A67B-4A8D-AEBB-3CCF81A41B8C make blackbox-e2e ENV=local BLACKBOX_SUITE=mobile_travel_booking`.
+- Backend image digest: `sha256:9534c68dd4109e81f691df80e3f027f79bc861c89b98365b7f847eb6b85e56b2`.
+- One backend container: `287baabbc5f1829f2ad9aace639776c9c054d7e79cb6567ee180b60a66783775`, host port `53598`.
+- Result: `1 passed, 78 deselected` in 863.48 seconds.
+- Native Android, emulator `emulator-5554`: booking `BK1795980348976`, confirmation `1GGT6O`. [Current screenshot](screenshots/native-android.png).
+- Native iOS, simulator `9FE49BBE-A67B-4A8D-AEBB-3CCF81A41B8C`: booking `BK1795980478146`, confirmation `R6G5FB`. [Current screenshot](screenshots/native-ios.png).
+- React Native Android, emulator `emulator-5554`: booking `BK1795980811818`, confirmation `SNC5VD`. [Current screenshot](screenshots/react-native-android.png).
+- React Native iOS, simulator `9FE49BBE-A67B-4A8D-AEBB-3CCF81A41B8C`: booking `BK1795981075785`, confirmation `EISQTU`. [Current screenshot](screenshots/react-native-ios.png).
 - Native Android empty-results case: one search for `2026-12-13` rendered the empty-results screen. [Empty-results screenshot](screenshots/native-android-empty.png). The test-only response fixture did not modify the app or Java image.
-- Artifacts were collected under `/var/folders/br/gz6fstpd5zj2kzcyp5l9ph8h0000gn/T/travel-booking-dKM62J/`. The 89-second native Android Maestro recording shows the run through payment entry and ends before payment submission. The completed booking is shown in the confirmation screenshot above. The recording is published with the bilingual walkthrough at `document-website/public/videos/ui-testing/mobile-travel-booking.mp4`.
+- Artifacts were collected under `/var/folders/br/gz6fstpd5zj2kzcyp5l9ph8h0000gn/T/travel-booking-q7EMTD/`. The latest native Android Maestro recording ends before payment submission; the completed booking is shown in the confirmation screenshot above.
 
-This run supersedes the earlier 2026-11-28 app-run table and the initial 2026-11-29 run. The earlier rows preserve the original run records; current screenshots and IDs above correspond to the pytest-native rerun.
+This run supersedes the earlier 2026-11-28 app-run table and initial 2026-11-29 run. Earlier rows preserve those run records; current screenshots and IDs correspond to the workspace-owned pytest harness.
