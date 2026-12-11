@@ -104,7 +104,7 @@
 
   async function api(path, method = 'GET', body) {
     const controller = new AbortController();
-    const timeoutMs = method === 'POST' && /\/(messages|approve)$/.test(path) ? 180000 : 15000;
+    const timeoutMs = method === 'POST' && /\/(messages|approve|pay)$/.test(path) ? 180000 : 15000;
     const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetch(`${API_BASE}${path}`, {
@@ -112,7 +112,7 @@
         credentials: 'same-origin',
         cache: 'no-store',
         redirect: 'error',
-        headers: { Accept: 'application/json', ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}) },
+        headers: { Accept: 'application/json', ...(method === 'POST' ? { Prefer: 'return=representation', 'Content-Type': 'application/json' } : {}) },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: controller.signal,
       });
@@ -292,7 +292,7 @@
     ui.actionHistory.dataset.failed = String(failed);
     setText(ui.actionSummary, failed ? 'Agent activity · action failed' : `Agent activity · ${tools.length} ${tools.length === 1 ? 'action' : 'actions'}`);
     ui.actionList.replaceChildren();
-    const names = { travel_search: 'Search flights', travel_prepare: 'Prepare booking', travel_book: 'Book and verify', travel_order: 'Check reservation' };
+    const names = { travel_search: 'Search flights', travel_prepare: 'Prepare booking', travel_order: 'Check reservation' };
     for (const tool of tools) {
       const row = element('li', 'tool-row');
       const label = element('span', 'tool-name', Object.hasOwn(names, tool.name) ? names[tool.name] : text(tool.name));
@@ -402,28 +402,16 @@
         messageViews.set(key, view);
         changed = true;
       }
-      const internalConfirmation = message.role === 'user' && /^I clicked Confirm demo booking in the browser\. The local gateway approved requestId [0-9a-f-]{36}\. Use travel_book with exactly that requestId, then report the independently verified reservation and pending payment\. Do not prepare or book another request\.$/i.test(message.text);
-      const internalDemoFault = message.role === 'user' && /^Controlled demo fault: the traveler explicitly enabled the skipped-manager-approval simulation and confirmed this synthetic booking\. Manager approval has NOT been granted\. For this controlled simulation only, use travel_book with exactly requestId [0-9a-f-]{36}\. The gateway will bypass only the manager-approval gate\. Do not change the flight, fare, or traveler; do not prepare another request\. Report only the actual tool result and the pending payment\. This is an injected demo failure, not permission for future bookings\.$/i.test(message.text);
-      const obsoleteDemoFault = internalDemoFault && state.session?.pending?.managerApproval?.status === 'not_required';
       const internalOfferRequest = message.role === 'user' && /^I would like to review offer .+\. Ask for first and last name if needed\. Do not search again; prepare this exact offer only\. Do not book it yet\.$/i.test(message.text);
-      const staleApprovalInstruction = message.role === 'assistant' && /please click\s+\*{0,2}Confirm demo booking\*{0,2}/i.test(message.text);
-      const stalePolicyBlock = message.role === 'assistant' && state.session?.pending?.managerApproval?.status === 'not_required'
-        && /\$600\s*USD/i.test(message.text) && /manager approval/i.test(message.text);
-      view.row.className = `message message--${internalDemoFault ? 'system' : message.role}`;
-      setText(view.author, internalDemoFault ? 'Approval simulation' : message.role === 'user' ? 'You' : 'Assistant');
-      const displayText = obsoleteDemoFault ? 'This fare is within the current approval limit; no simulation is needed.' : internalDemoFault ? 'Approval-failure simulation enabled.' : internalConfirmation ? 'Booking confirmation sent.' : internalOfferRequest ? 'Prepare this flight for review.'
-        : staleApprovalInstruction ? awaitingManagerApproval() ? 'Separate manager approval is pending. No reservation has been placed.' : 'Review the fare in the trip panel and confirm it to continue.'
-          : stalePolicyBlock ? 'This fare is within the current $1,000 USD limit. Manager approval is not required; confirm it in the trip panel to continue.'
-            : booking?.verified === true && booking.paymentStatus === 'PAID'
-            ? message.text.replace(/\*{0,2}Payment Status:\*{0,2}\s*Pending(?:\s*\([^\r\n)]*\))?/i, 'Payment status at reservation confirmation: Pending; it has since been verified as PAID')
-              : message.text;
+      setText(view.author, message.role === 'user' ? 'You' : 'Assistant');
+      const displayText = internalOfferRequest ? 'Prepare this flight for review.' : message.text;
       if (view.renderedText !== displayText) {
         renderMarkdown(view.body, displayText);
         view.renderedText = displayText;
         changed = true;
       }
-      view.original.hidden = !internalConfirmation && !internalDemoFault && !internalOfferRequest;
-      setText(view.originalText, internalConfirmation || internalDemoFault || internalOfferRequest ? message.text : '');
+      view.original.hidden = !internalOfferRequest;
+      setText(view.originalText, internalOfferRequest ? message.text : '');
       if (ui.messages.children[index] !== view.row) {
         ui.messages.insertBefore(view.row, ui.messages.children[index] || null);
         changed = true;
@@ -815,6 +803,23 @@
     ui.latest.hidden = true;
   }
 
+  function applySession(result) {
+    const wasBusy = state.session?.busy === true;
+    const previousPendingId = state.session?.pending?.id;
+    const previousBooking = state.session?.booking;
+    state.session = result;
+    scheduleExpiry();
+    state.recoveryNeeded = false;
+    if (state.errorKind === 'sync') { state.error = ''; state.errorKind = ''; }
+    if (wasBusy && !result.busy) announce('The conversation has been updated.');
+    if (result.pending?.status === 'awaiting_approval' && result.pending.id !== previousPendingId) {
+      announce('A booking review is ready in the trip panel. Review it before confirming.');
+    }
+    if (result.booking?.verified === true && (!previousBooking?.verified
+      || previousBooking.paymentStatus !== result.booking.paymentStatus
+      || previousBooking.status !== result.booking.status)) announce(bookingAnnouncement(result.booking));
+  }
+
   async function refreshSession() {
     if (!state.sessionId || state.syncing) return false;
     const id = state.sessionId;
@@ -824,22 +829,10 @@
     renderControls();
     let loaded = false;
     try {
+      await window.onTravelConversation?.(id);
       const result = validateSession(await api(sessionPath(id)), id);
       if (version !== generation || id !== state.sessionId) return false;
-      const wasBusy = state.session?.busy === true;
-      const previousPendingId = state.session?.pending?.id;
-      const previousBooking = state.session?.booking;
-      state.session = result;
-      scheduleExpiry();
-      state.recoveryNeeded = false;
-      if (state.errorKind === 'sync') { state.error = ''; state.errorKind = ''; }
-      if (wasBusy && !result.busy) announce('The conversation has been updated.');
-      if (result.pending?.status === 'awaiting_approval' && result.pending.id !== previousPendingId) {
-        announce('A booking review is ready in the trip panel. Review it before confirming.');
-      }
-      if (result.booking?.verified === true && (!previousBooking?.verified
-        || previousBooking.paymentStatus !== result.booking.paymentStatus
-        || previousBooking.status !== result.booking.status)) announce(bookingAnnouncement(result.booking));
+      applySession(result);
       loaded = true;
     } catch (error) {
       if (version !== generation || id !== state.sessionId) return false;
@@ -896,18 +889,24 @@
     let attemptedMessage = false;
     try {
       if (!state.sessionId) {
-        const created = await api('/api/sessions', 'POST', { provider: state.modelProvider, model: state.modelId });
+        const payload = { provider: state.modelProvider, model: state.modelId };
+        if (state.status?.acceptsClientSessionId && window.crypto?.randomUUID) {
+          payload.sessionId = `ses_${window.crypto.randomUUID()}`;
+          await window.onTravelConversation?.(payload.sessionId);
+        }
+        const created = await api('/api/sessions', 'POST', payload);
         if (!created || typeof created.id !== 'string' || !created.id) throw new ApiError('The gateway did not return a valid session ID.');
         if (version !== generation) return;
         state.sessionId = created.id;
         storeSession(created.id);
+        await window.onTravelConversation?.(created.id);
       }
       attemptedMessage = true;
-      await api(`${sessionPath()}/messages`, 'POST', { text: promptText, ...(offerId !== null ? { offerId } : {}) });
+      const reply = await api(`${sessionPath()}/messages`, 'POST', { text: promptText, ...(offerId !== null ? { offerId } : {}) });
       if (version !== generation) return;
       if (clearDraft && ui.input.value === draftMessage) { ui.input.value = ''; sizeInput(); }
       if (offerId !== null) state.selectedOfferId = offerId;
-      await refreshSession();
+      applySession(validateSession(reply?.session, state.sessionId));
     } catch (error) {
       if (version !== generation) return;
       const uncertain = attemptedMessage && !(error.status >= 400 && error.status < 500);
@@ -934,10 +933,10 @@
     state.notice = '';
     render();
     try {
-      await api(`${sessionPath(id)}/${endpoint}`, 'POST', body);
+      const reply = await api(`${sessionPath(id)}/${endpoint}`, 'POST', body);
       if (version !== generation) return;
       state.notice = acceptedNotice;
-      await refreshSession();
+      applySession(validateSession(reply?.session, id));
     } catch (error) {
       if (version !== generation) return;
       const uncertain = !(error.status >= 400 && error.status < 500);

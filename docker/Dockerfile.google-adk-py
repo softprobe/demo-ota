@@ -28,6 +28,7 @@ RUN python3 -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
     && /opt/venv/bin/pip install --no-cache-dir -r /opt/agent/requirements.txt
 COPY agents/google-adk-py/ ./
+COPY agents/python-travel/ /opt/python-travel/
 
 COPY --from=ota-build /workspace/services/travel-ota/target/travel-ota-1.0-SNAPSHOT.jar /app.jar
 COPY --from=sandbox-build /out/ota-sandbox /usr/local/bin/ota-sandbox

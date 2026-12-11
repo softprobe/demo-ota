@@ -35,6 +35,7 @@ public class FlightSearchResponse {
         private String fareId;
         private String providerName;
         private BigDecimal price;
+        private BigDecimal basePrice;
         private String currency;
         private String cabinClass;
         private BaggageInfo baggageInfo;

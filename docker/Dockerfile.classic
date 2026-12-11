@@ -24,7 +24,6 @@ RUN apt-get update \
 
 COPY --from=ota-build /workspace/services/travel-ota/target/travel-ota-1.0-SNAPSHOT.jar /app.jar
 COPY --from=sandbox-build /out/ota-sandbox /usr/local/bin/ota-sandbox
-COPY contracts /opt/contracts
 COPY apps/ota-web /opt/ota-web
 COPY docker/nginx.conf.template /etc/nginx/nginx.conf.template
 COPY docker/entrypoint.sh /entrypoint.sh
@@ -35,6 +34,5 @@ ENV PORT="8080"
 ENV SERVER_PORT="8081"
 ENV TRAVEL_OTA_BASE_URL="http://127.0.0.1:8081"
 ENV AIRLINE_NDC_BASE_URL="https://spair.softprobe.ai/ndc/v21.3"
-ENV CONTRACTS_DIR="/opt/contracts"
 EXPOSE 8080
 ENTRYPOINT ["/entrypoint.sh"]

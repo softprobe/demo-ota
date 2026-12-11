@@ -28,14 +28,8 @@ public class FlightService {
 
     public FlightSearchResponse searchFlights(FlightSearchRequest request) {
         try {
-            long priorOrders = otaPersistenceService.countOrdersForRoute(
-                    request.getFromCity(), request.getToCity());
-            logger.warn(
-                    "searching flights: departure {}, arrival {}, date {}, existingRouteOrders {}",
-                    request.getFromCity(),
-                    request.getToCity(),
-                    request.getDepartureDate(),
-                    priorOrders);
+            logger.info("searching flights: departure {}, arrival {}, date {}",
+                    request.getFromCity(), request.getToCity(), request.getDepartureDate());
             FlightSearchResponse flightResponse = ndcAirlineClient.searchFlights(request);
             regionalTaxService.applyToSearchResponse(flightResponse);
             return flightResponse;
@@ -112,7 +106,6 @@ public class FlightService {
 
     public BookingResponse queryOrder(OrderQueryRequest request) {
         try {
-            otaPersistenceService.findOrderByConfirmation(request.getConfirmationNumber());
             BookingResponse response = ndcAirlineClient.queryOrder(request);
             otaPersistenceService.upsertOrderSnapshot(response);
             return response;

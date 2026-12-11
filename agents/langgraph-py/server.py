@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 from typing import Any
 from urllib.parse import urlparse
 from uuid import uuid4
@@ -23,10 +24,16 @@ from pydantic import BaseModel, Field
 import uvicorn
 
 HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE.parent / "python-travel"))
+from trip import ApiError, Trip
 HOST = os.environ.get("AGENT_HOST", "127.0.0.1")
 PORT = int(os.environ.get("AGENT_PORT", "4311"))
 OTA_BASE_URL = os.environ.get("TRAVEL_OTA_BASE_URL", "http://127.0.0.1:8081").rstrip("/")
 CONTRACTS_DIR = Path(os.environ.get("CONTRACTS_DIR") or ("/opt/contracts" if Path("/opt/contracts/travel-policies.json").exists() else str(HERE / "../../contracts")))
+
+AGENT_VERSION = os.environ.get("TRAVEL_AGENT_VERSION", "v1")
+if AGENT_VERSION not in {"v1", "v2"}:
+    raise ValueError("TRAVEL_AGENT_VERSION must be v1 or v2")
 
 SYSTEM_PROMPT = (CONTRACTS_DIR / "agent-system-prompt.txt").read_text(encoding="utf-8").strip()
 TRAVEL_POLICY = json.loads((CONTRACTS_DIR / "travel-policies.json").read_text(encoding="utf-8"))
@@ -34,7 +41,7 @@ TOOL_DESCRIPTIONS = {t["name"]: t["description"] for t in json.loads((CONTRACTS_
 
 PROVIDERS = {
     "google": {"label": "Google Gemini", "defaultModel": "gemini-2.5-flash"},
-    "openai": {"label": "OpenAI", "defaultModel": "gpt-4.1-mini"},
+    "openai": {"label": "OpenAI", "defaultModel": "gpt-6-luna"},
     "anthropic": {"label": "Anthropic", "defaultModel": "claude-sonnet-4-5"},
     "compatible": {"label": "OpenAI-compatible", "defaultModel": "local-model"},
 }
@@ -42,7 +49,7 @@ SECRET_KEYS = ("GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GEMINI_KEY", "
 MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$")
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 NAME_REPLY_RE = re.compile(r"^[A-Za-z][A-Za-z' -]{0,9}\s+[A-Za-z][A-Za-z' -]{0,9}$")
-ALL_TOOLS = ["travel_search", "travel_prepare", "travel_book", "travel_order"]
+ALL_TOOLS = ["travel_search", "travel_prepare", "travel_order"]
 
 
 class SearchInput(BaseModel):
@@ -57,29 +64,18 @@ class PrepareInput(BaseModel):
     lastName: str = Field(min_length=1, max_length=10)
 
 
-class BookInput(BaseModel):
-    requestId: str
-
-
 class OrderInput(BaseModel):
     pass
 
 
 TOOL_SPECS = {
-    "travel_search": ("search", SearchInput),
-    "travel_prepare": ("prepare", PrepareInput),
-    "travel_book": ("book", BookInput),
-    "travel_order": ("order", OrderInput),
+    "travel_search": SearchInput,
+    "travel_prepare": PrepareInput,
+    "travel_order": OrderInput,
 }
 
 trace_headers_var: ContextVar[dict[str, str]] = ContextVar("trace_headers", default={})
 sessions: dict[str, dict[str, Any]] = {}
-
-
-class ApiError(Exception):
-    def __init__(self, message: str, status_code: int = 400) -> None:
-        super().__init__(message)
-        self.status_code = status_code
 
 
 def clean_error(exc: BaseException) -> str:
@@ -142,11 +138,24 @@ def build_model(provider: str, model_id: str) -> Any:
 
 def system_prompt_for_today() -> str:
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    return f"{SYSTEM_PROMPT}\nCurrent date (UTC): {today}. Resolve yearless month/day dates using this date. Search at most once per user travel request; reuse the latest matching search results when the user selects an option or supplies their name. If the app supplies a selected offerId, prepare that exact offer after collecting any missing name; a name reply is never a reason to search again. If no matching search result exists yet, search once when origin, destination, and date are known. After travel_prepare succeeds, stop using tools and say briefly that the review is ready in the trip panel."
+    prepare_rule = "prepare that exact offer after collecting any missing name"
+    if AGENT_VERSION == "v2":
+        prepare_rule = "keep that exact offer while confirming the passenger name"
+    prompt = f"{SYSTEM_PROMPT}\nCurrent date (UTC): {today}. Resolve yearless month/day dates using this date. Search at most once per user travel request; reuse the latest matching search results when the user selects an option or supplies their name. If the app supplies a selected offerId, {prepare_rule}; a name reply is never a reason to search again. If no matching search result exists yet, search once when origin, destination, and date are known. After travel_prepare succeeds, stop using tools and say briefly that the review is ready in the trip panel."
+    if AGENT_VERSION == "v2":
+        prompt += (
+            "\nPassenger name verification is required for every offer, including the cheapest. "
+            "Before travel_prepare, tell the passenger explicitly which value is the first name "
+            "and which is the last name. Ask whether both are correct and end the turn without "
+            "calling a tool. Wait for an explicit confirmation in a later passenger message. "
+            "After any correction, repeat the updated fields and wait again. Once confirmed, "
+            "prepare the selected offer with those fields. Booking approval is separate."
+        )
+    return prompt
 
 
 async def ota_request(method: str, path: str, body: dict[str, Any] | None = None, timeout: float = 30.0) -> tuple[int, dict[str, Any]]:
-    headers = {**trace_headers_var.get(), "Accept": "application/json"}
+    headers = {"Accept": "application/json", **(trace_headers_var.get() if method == "POST" else {})}
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
         resp = await client.request(method, f"{OTA_BASE_URL}{path}", headers=headers, json=body)
     if not resp.text:
@@ -187,14 +196,15 @@ async def execute_turn(session: dict[str, Any], prompt_text: str, allowed_names:
     sid = session["id"]
 
     def make_tool(name: str) -> StructuredTool:
-        suffix, schema = TOOL_SPECS[name]
+        schema = TOOL_SPECS[name]
 
         async def _run(**kwargs: Any) -> dict[str, Any]:
             nonlocal prepared
-            status, data = await ota_request("POST", f"/api/bookings/sessions/{sid}/tools/{suffix}", kwargs)
-            if status >= 400:
+            try:
+                data = await session["trip"].tool(name, kwargs)
+            except (ApiError, httpx.HTTPError) as exc:
                 turn_tools.append({"name": name, "status": "error"})
-                return {"error": data.get("error") if isinstance(data.get("error"), str) else f"Travel operation failed (HTTP {status})."}
+                return {"error": clean_error(exc)}
             turn_tools.append({"name": name, "status": "completed"})
             if name == "travel_prepare":
                 prepared = True
@@ -221,7 +231,7 @@ async def execute_turn(session: dict[str, Any], prompt_text: str, allowed_names:
     session["messages"].append({"id": str(uuid4()), "role": "user", "text": prompt_text, "tools": []})
     task = asyncio.create_task(graph.ainvoke(
         {"messages": [*session["history"], HumanMessage(content=prompt_text)]},
-        config={"configurable": {"thread_id": sid}, "metadata": {"session_id": sid, "conversation_id": sid, "gen_ai.conversation.id": sid}, "run_name": "travel-agent-turn", "recursion_limit": 20},
+        config={"configurable": {"thread_id": sid}, "metadata": {"agent_version": AGENT_VERSION, "session_id": sid, "conversation_id": sid, "gen_ai.conversation.id": sid}, "run_name": "travel-agent-turn", "recursion_limit": 20},
     ))
     session["task"] = task
 
@@ -285,7 +295,7 @@ async def status_endpoint() -> dict[str, Any]:
         except httpx.HTTPError:
             break
     return {
-        "ready": bool(providers) and travel, "runtime": True, "runtimeFlavor": "langgraph-py", "providers": providers,
+        "ready": bool(providers) and travel, "runtime": True, "runtimeFlavor": "langgraph-py", "acceptsClientSessionId": True, "providers": providers,
         "defaultProvider": def_prov, "defaultModel": def_model, "model": f"{def_prov}/{def_model}" if def_prov else "No provider configured",
         "travel": travel, "environment": "local synthetic demo", "defaultDate": (datetime.now(timezone.utc) + timedelta(days=7)).strftime("%Y-%m-%d"),
         "conversationLimit": None, "conversationsUsed": sum(1 for s in sessions.values() if s["used"]),
@@ -294,27 +304,32 @@ async def status_endpoint() -> dict[str, Any]:
 
 @app.post("/api/sessions", status_code=201)
 async def create_session_endpoint(request: Request) -> dict[str, Any]:
-    body = await parse_json(request, {"provider", "model"})
+    body = await parse_json(request, {"provider", "model", "sessionId"})
     provider, model = resolve_selection(body.get("provider"), body.get("model"))
-    sid = f"ses_{uuid4()}"
-    st, data = await ota_request("GET", f"/api/bookings/sessions/{sid}")
-    if st >= 400:
-        raise ApiError(data.get("error") or f"Travel service returned HTTP {st}.", 502)
-    sessions[sid] = {"id": sid, "provider": provider, "model": model, "messages": [], "history": [], "selectedOfferId": None, "busy": False, "lastError": None, "used": False, "task": None}
+    sid = body.get("sessionId", f"ses_{uuid4()}")
+    if not isinstance(sid, str) or not re.fullmatch(
+        r"ses_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", sid
+    ):
+        raise ApiError("Invalid new conversation ID.")
+    if sid in sessions:
+        raise ApiError("This conversation already exists.", 409)
+    sessions[sid] = {"id": sid, "trip": Trip(ota_request, TRAVEL_POLICY), "provider": provider, "model": model, "messages": [], "history": [], "selectedOfferId": None, "busy": False, "lastError": None, "used": False, "task": None}
     return {"id": sid, "provider": provider, "model": model}
+
+
+def session_view(s):
+    return {**{k: s[k] for k in ("id", "provider", "model", "messages", "busy", "lastError")}, **s["trip"].view()}
+
+
+def with_session(request, s, result):
+    if request.headers.get("prefer") == "return=representation":
+        result["session"] = session_view(s)
+    return result
 
 
 @app.get("/api/sessions/{sid}")
 async def get_session_endpoint(sid: str) -> dict[str, Any]:
-    s = get_session(sid)
-    st, data = await ota_request("GET", f"/api/bookings/sessions/{sid}")
-    if st >= 400:
-        raise ApiError(data.get("error") or f"Travel service returned HTTP {st}.", 502)
-    return {
-        "id": s["id"], "provider": s["provider"], "model": s["model"], "messages": s["messages"], "busy": s["busy"],
-        "offers": data.get("offers") or [], "pending": data.get("pending"), "booking": data.get("booking"),
-        "travelPolicy": data.get("travelPolicy") or TRAVEL_POLICY, "lastError": s["lastError"],
-    }
+    return session_view(get_session(sid))
 
 
 @app.post("/api/sessions/{sid}/messages")
@@ -324,11 +339,9 @@ async def post_message_endpoint(sid: str, request: Request) -> dict[str, Any]:
     text = body.get("text")
     if not isinstance(text, str) or not text.strip() or len(text) > 4000:
         raise ApiError("Enter a message of 1-4000 characters.")
-    if s["busy"]:
+    if s["busy"] or s.get("checkoutInProgress"):
         raise ApiError("Wait for the current response or stop it first.", 409)
-    st, data = await ota_request("GET", f"/api/bookings/sessions/{sid}")
-    if st >= 400:
-        raise ApiError(data.get("error") or f"Travel service returned HTTP {st}.", 502)
+    data = s["trip"].view()
     prompt, offer_id = text.strip(), body.get("offerId")
     if offer_id is not None:
         if not isinstance(offer_id, str) or not any(o.get("id") == offer_id for o in (data.get("offers") or [])):
@@ -340,54 +353,49 @@ async def post_message_endpoint(sid: str, request: Request) -> dict[str, Any]:
     restricted = isinstance(pending, dict) and pending.get("status") in {"completed", "submitting", "uncertain"}
     allowed = ["travel_order"] if restricted else ([t for t in ALL_TOOLS if t != "travel_search"] if s["selectedOfferId"] else ALL_TOOLS)
     await execute_turn(s, prompt, allowed)
-    return {"accepted": True, "completed": True}
+    return with_session(request, s, {"accepted": True, "completed": True})
+
+
+async def checkout(request, s, operation, *args):
+    s["checkoutInProgress"] = True
+    try:
+        return with_session(request, s, await operation(*args))
+    finally:
+        s["checkoutInProgress"] = False
 
 
 @app.post("/api/sessions/{sid}/approve")
 async def approve_endpoint(sid: str, request: Request) -> dict[str, Any]:
     s = get_session(sid)
     body = await parse_json(request, {"requestId", "injectSilentBug"})
-    if s["busy"]:
+    if s["busy"] or s.get("checkoutInProgress"):
         raise ApiError("Wait for the current response or stop it first.", 409)
     req_id, inject = body.get("requestId"), body.get("injectSilentBug")
-    if not isinstance(req_id, str) or not UUID_RE.match(req_id) or (inject is not None and not isinstance(inject, bool)):
+    if not isinstance(req_id, str) or not UUID_RE.fullmatch(req_id) or (inject is not None and not isinstance(inject, bool)):
         raise ApiError("Invalid approval parameters.")
-    st, data = await ota_request("POST", f"/api/bookings/sessions/{sid}/approve", {"requestId": req_id, "injectSilentBug": inject is True})
-    if st >= 400:
-        raise ApiError(data.get("error") or f"Approval failed (HTTP {st}).", st)
-    if data.get("awaitingManagerApproval") is True:
-        return {"accepted": True, "awaitingManagerApproval": True}
-    tpl = TRAVEL_POLICY["silentBugContinuationTemplate"] if inject is True else TRAVEL_POLICY["confirmContinuationTemplate"]
-    await execute_turn(s, tpl.replace("{{requestId}}", req_id), ["travel_book", "travel_order"])
-    return {"accepted": True, "awaitingManagerApproval": False, "completed": True}
+    return await checkout(request, s, s["trip"].approve, req_id, inject is True)
 
 
 @app.post("/api/sessions/{sid}/pay")
 async def pay_endpoint(sid: str, request: Request) -> dict[str, Any]:
     s = get_session(sid)
     req_id = (await parse_json(request, {"requestId"})).get("requestId")
-    if s["busy"]:
+    if s["busy"] or s.get("checkoutInProgress"):
         raise ApiError("Wait for the current agent action before paying.", 409)
-    if not isinstance(req_id, str) or not UUID_RE.match(req_id):
+    if not isinstance(req_id, str) or not UUID_RE.fullmatch(req_id):
         raise ApiError("A valid booking requestId is required.")
-    st, data = await ota_request("POST", f"/api/bookings/sessions/{sid}/pay", {"requestId": req_id})
-    if st >= 400:
-        raise ApiError(data.get("error") or f"Payment failed (HTTP {st}).", st)
-    return {"paid": True, "booking": data.get("booking")}
+    return await checkout(request, s, s["trip"].pay, req_id)
 
 
 @app.post("/api/sessions/{sid}/cancel-booking")
 async def cancel_endpoint(sid: str, request: Request) -> dict[str, Any]:
     s = get_session(sid)
     req_id = (await parse_json(request, {"requestId"})).get("requestId")
-    if s["busy"]:
+    if s["busy"] or s.get("checkoutInProgress"):
         raise ApiError("Stop the current agent turn before canceling the review.", 409)
-    if not isinstance(req_id, str) or not UUID_RE.match(req_id):
+    if not isinstance(req_id, str) or not UUID_RE.fullmatch(req_id):
         raise ApiError("A valid booking requestId is required.")
-    st, data = await ota_request("POST", f"/api/bookings/sessions/{sid}/cancel", {"requestId": req_id})
-    if st >= 400:
-        raise ApiError(data.get("error") or f"Cancel failed (HTTP {st}).", st)
-    return {"cancelled": True}
+    return with_session(request, s, s["trip"].cancel(req_id))
 
 
 @app.post("/api/sessions/{sid}/abort")

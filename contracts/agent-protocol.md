@@ -14,46 +14,30 @@
   - Payment listener on `127.0.0.1:8082`: `POST /v1/payments/authorize`, `GET /__sandbox/deliveries`, `DELETE /__sandbox/deliveries`, `GET /healthz`
   - Notification listener on `127.0.0.1:8083`: `POST /v1/notifications/confirmation`, `GET /healthz`
 
-## 2. Java booking-session API (`services/travel-ota` on `:8081`)
+## 2. Traditional OTA APIs
 
-All stateless AI agent backends (`agents/vercel-ai`, `agents/langgraph-py`, `agents/google-adk-py`) store zero booking files and delegate all domain state to `travel-ota`:
+The Java service accepts the same business requests from the traditional site and the agents. Its database stores orders and payments. Conversation IDs, offers selected for review, pending reviews, traveler confirmation, and manager approval belong to the agent runtime.
 
-- `GET /api/bookings/sessions/{sessionId}`
-  - Returns `{ "sessionId": "ses_...", "offers": [...], "pending": <PendingReview|null>, "booking": <VerifiedBooking|null>, "travelPolicy": <TravelPolicy> }`.
-  - Auto-initializes an empty session view if `{sessionId}` has no rows yet.
-- `POST /api/bookings/sessions/{sessionId}/tools/search`
-  - Body: `{ "origin": "LHR", "destination": "CDG", "date": "2026-12-01" }`
-  - Validates 3-letter supported airport codes (`origin != destination`) and valid future `YYYY-MM-DD` date; returns `400 { "error": "..." }` on invalid arguments (supporting Blackbox 400 tool-span contract).
-  - Calls `FlightService.searchFlights`, maps up to 6 cheapest `ECONOMY` offers (`id: "{flightId}:{fareId}"`), cancels any unsubmitted `awaiting_approval` or `approved` pending review, persists `offers` in `ota_booking_sessions`, and returns `200 { "offers": [...], "constraints": "One-way economy, one adult. Synthetic inventory; no payment." }`.
-- `POST /api/bookings/sessions/{sessionId}/tools/prepare`
-  - Body: `{ "offerId": "...", "firstName": "Alex", "lastName": "Demo" }`
-  - Validates 1..10 ASCII name rules and matching offer in session; computes `TRV-01` `managerApproval` (`not_required` when `USD` and `total <= 1000`, `not_requested` when `USD` and `total > 1000`, `unsupported_currency` otherwise), persists `pending` (`status: "awaiting_approval"`, `id: "<uuid>"`, `expiresAt`), and returns `200 <PendingReview>`.
-- `POST /api/bookings/sessions/{sessionId}/approve`
-  - Body: `{ "requestId": "<uuid>", "injectSilentBug": false }`
-  - Transitions `pending` to `approved` (setting `managerApproval.status = "pending"` when `> 1000 USD` and `!injectSilentBug`, or attaching `demoFault: { "kind": "skip_manager_approval", "enabledAt": "..." }` when `injectSilentBug == true` on `> 1000 USD`).
-  - Returns `200 { "accepted": true, "awaitingManagerApproval": <bool>, "pending": <PendingReview> }`.
-- `POST /api/bookings/sessions/{sessionId}/tools/book`
-  - Body: `{ "requestId": "<uuid>" }`
-  - Enforces `pending.status == "approved"` and (`managerApproval.status == "not_required"` or `demoFault.kind == "skip_manager_approval"`). Calls `FlightService.bookFlight` (which invokes NDC, persists to `ota_orders`, and sends confirmation email to `:8083` unless `OTA_FAULT_SKIP_EMAIL=true`) + `FlightService.queryOrder` verification read-back, updates `pending.status = "completed"` with `verified: true`, and returns `200 <VerifiedBooking>`.
-- `POST /api/bookings/sessions/{sessionId}/tools/order`
-  - Body: `{}`
-  - Calls `FlightService.queryOrder` for the session's booking confirmation number, verifies consistency, and returns `200 <VerifiedBooking>`.
-- `POST /api/bookings/sessions/{sessionId}/pay`
-  - Body: `{ "requestId": "<uuid>" }`
-  - Calls `FlightService.payAndIssue` (which authorizes payment at `:8082`, calls NDC `/orderchange`, records `ota_payments`, and sends confirmation email to `:8083` unless `OTA_FAULT_SKIP_EMAIL=true`) + `FlightService.queryOrder` (`PAID` verification), updates `pending.payment`, and returns `200 { "paid": true, "booking": <VerifiedBooking> }`.
-- `POST /api/bookings/sessions/{sessionId}/cancel`
-  - Body: `{ "requestId": "<uuid>" }`
-  - Cancels unsubmitted review and returns `200 { "cancelled": true, "pending": <PendingReview> }`.
+| Agent action | Java API |
+| --- | --- |
+| Search one-way economy flights | `POST /api/flights/search` with route, date and passenger count |
+| Prepare a review of the selected offer | Agent-local `travel_prepare` tool |
+| Confirm and submit the reservation | `POST /api/flights/book` with fare, flight, passenger and contact details |
+| Independently verify the reservation or payment | `POST /api/flights/orders/query` with confirmation number and last name |
+| Pay the verified reservation | `POST /api/flights/payandissue` with booking ID, amount, currency and the fixed sandbox payment details |
+| Discard the review | Agent-local state transition |
 
-## 3. Agent HTTP API (`agents/<flavor>` on `:4311`, mounted under `/agent/api/*`)
+## 3. Agent API
 
-Every agent flavor (`vercel-ai`, `langgraph-py`, `google-adk-py`) exposes the exact same JSON endpoints for `apps/chat-web/`:
+Every flavor serves these endpoints under `/agent/api`. Its state lives in memory and starts fresh after a restart.
 
-- `GET /agent/api/status` -> `{ "ready": boolean, "runtime": boolean, "runtimeFlavor": "vercel-ai"|"langgraph-py"|"google-adk-py", "providers": [...], "defaultProvider": "...", "defaultModel": "...", "model": "...", "travel": boolean, "environment": "local synthetic demo", "defaultDate": "YYYY-MM-DD", "conversationLimit": null, "conversationsUsed": number }`
-- `POST /agent/api/sessions` -> `{ "id": "ses_<uuid>", "provider": "...", "model": "..." }` (`201`)
-- `GET /agent/api/sessions/{sessionId}` -> `{ "id": "ses_...", "provider": "...", "model": "...", "messages": [...], "busy": boolean, "pending": ..., "offers": [...], "booking": ..., "travelPolicy": ..., "lastError": string|null }` (`200`)
-- `POST /agent/api/sessions/{sessionId}/messages` -> `{ "text": "...", "offerId"?: "..." }` -> runs the LLM + tool turn synchronously within the incoming HTTP request span so W3C `traceparent` and `baggage` (`sp.session.id`) wrap all `GENERATION`, `TOOL`, and downstream `travel-ota` HTTP + SQL spans, then returns `200 { "accepted": true, "completed": true }`.
-- `POST /agent/api/sessions/{sessionId}/approve` -> `{ "requestId": "<uuid>", "injectSilentBug"?: boolean }` -> calls Java `/approve`; if `!awaitingManagerApproval`, runs the continuation turn (`travel_book` + `travel_order`) synchronously within the request trace and returns `200 { "accepted": true, "awaitingManagerApproval": false }`; otherwise returns `200 { "accepted": true, "awaitingManagerApproval": true }`.
-- `POST /agent/api/sessions/{sessionId}/pay` -> `{ "requestId": "<uuid>" }` -> forwards to Java `/pay` with active trace headers and returns `200 { "paid": true, "booking": ... }`.
-- `POST /agent/api/sessions/{sessionId}/cancel-booking` -> `{ "requestId": "<uuid>" }` -> forwards to Java `/cancel` and returns `200 { "cancelled": true }`.
-- `POST /agent/api/sessions/{sessionId}/abort` -> `{}` -> aborts any active turn and returns `200 { "stopped": true }`.
+- `GET /status` returns model and service availability and a suggested travel date.
+- `POST /sessions` creates a conversation with the selected provider and model. The browser may supply a fresh UUIDv4 prefixed with `ses_`.
+- `GET /sessions/{id}` reads the local conversation for load or recovery. It does not contact Java.
+- `POST /sessions/{id}/messages` executes a turn synchronously. The browser sends `Prefer: return=representation` to receive the updated session with the acknowledgement.
+- `POST /sessions/{id}/approve` confirms an active review and submits it once. A fare above the USD approval threshold is held for a manager unless the traveler deliberately selects the sandbox skip-approval scenario.
+- `POST /sessions/{id}/pay` pays only an independently verified reservation. The current order is read once to verify the payment.
+- `POST /sessions/{id}/cancel-booking` discards an unsubmitted review.
+- `POST /sessions/{id}/abort` stops an active model turn.
+
+The browser's state-changing calls can return the updated conversation via `Prefer: return=representation`. Booking and payment requests with an uncertain outcome cannot resubmit the mutation. An explicit reservation check can reconcile a known booking reference.

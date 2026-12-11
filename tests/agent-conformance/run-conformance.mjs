@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -10,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '../..');
 const CONTRACTS_DIR = join(ROOT, 'contracts');
-const TRAVEL_POLICY = JSON.parse(readFileSync(join(CONTRACTS_DIR, 'travel-policies.json'), 'utf8'));
+const TRAVEL_DATE = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
 
 function sendJson(res, status, data) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -36,227 +35,65 @@ async function allocatePort() {
 }
 
 async function startMockOtaServer() {
-  const sessions = new Map();
   const requests = [];
-
-  function ensureSession(sessionId) {
-    if (!sessions.has(sessionId)) {
-      sessions.set(sessionId, {
-        sessionId,
-        offers: [],
-        pending: null,
-        booking: null,
-        travelPolicy: TRAVEL_POLICY,
-      });
-    }
-    return sessions.get(sessionId);
-  }
+  const orders = new Map();
+  const flights = new Map();
 
   const server = createServer(async (req, res) => {
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const path = new URL(req.url, 'http://127.0.0.1').pathname;
     const body = req.method === 'POST' ? await readBody(req) : null;
-    requests.push({
-      method: req.method,
-      path: url.pathname,
-      headers: {
-        traceparent: req.headers.traceparent ?? null,
-        tracestate: req.headers.tracestate ?? null,
-        baggage: req.headers.baggage ?? null,
-      },
-      body,
-    });
-
-    if (req.method === 'GET' && (url.pathname === '/index.html' || url.pathname === '/')) {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    requests.push({ method: req.method, path, headers: req.headers, body });
+    if (req.method === 'GET' && path === '/index.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
       res.end('<!doctype html><title>Mock Travel OTA</title>');
       return;
     }
+    if (req.method !== 'POST') return sendJson(res, 404, { error: 'Unknown OTA route.' });
 
-    const match = url.pathname.match(
-      /^\/api\/bookings\/sessions\/(ses_[A-Za-z0-9_-]+)(?:\/(approve|pay|cancel|tools\/(?:search|prepare|book|order)))?$/,
-    );
-    if (!match) {
-      sendJson(res, 404, { error: 'Unknown OTA route.' });
-      return;
-    }
-
-    const session = ensureSession(match[1]);
-    const subroute = match[2] ?? '';
-
-    if (req.method === 'GET' && !subroute) {
-      sendJson(res, 200, session);
-      return;
-    }
-
-    if (req.method === 'POST' && subroute === 'tools/search') {
-      const { origin, destination, date } = body;
-      if (!TRAVEL_POLICY.supportedAirports.includes(origin)) {
-        sendJson(res, 400, { error: `Unsupported airport code: ${origin}` });
-        return;
-      }
-      if (!TRAVEL_POLICY.supportedAirports.includes(destination) || origin === destination) {
-        sendJson(res, 400, { error: `Invalid destination airport: ${destination}` });
-        return;
-      }
-      if (session.pending && ['awaiting_approval', 'approved'].includes(session.pending.status)) {
-        session.pending.status = 'cancelled';
-      }
-      session.offers = [
-        {
-          id: 'FL-240:ECO-FLEX',
-          offerId: 'FL-240:ECO-FLEX',
-          flightId: 'FL-240',
-          fareId: 'ECO-FLEX',
-          airlineName: 'Air Demo',
-          flightNumber: 'AD240',
-          origin,
-          destination,
-          date,
-          departureTime: `${date}T09:00:00Z`,
-          arrivalTime: `${date}T11:15:00Z`,
-          total: 240,
-          currency: 'USD',
-          cabinClass: 'ECONOMY',
-        },
-        {
-          id: 'FL-1450:ECO-FULL',
-          offerId: 'FL-1450:ECO-FULL',
-          flightId: 'FL-1450',
-          fareId: 'ECO-FULL',
-          airlineName: 'Air Demo',
-          flightNumber: 'AD900',
-          origin,
-          destination,
-          date,
-          departureTime: `${date}T14:00:00Z`,
-          arrivalTime: `${date}T16:15:00Z`,
-          total: 1450,
-          currency: 'USD',
-          cabinClass: 'ECONOMY',
-        },
-      ];
-      sendJson(res, 200, {
-        offers: session.offers,
-        constraints: 'One-way economy, one adult. Synthetic inventory; no payment.',
+    if (path === '/api/flights/search') {
+      const { fromCity, toCity, departureDate } = body;
+      const options = [
+        ['FL-240', 'ECO-FLEX', 'AD240', 240, '09:00', '11:15'],
+        ['FL-1450', 'ECO-FULL', 'AD900', 1450, '14:00', '16:15'],
+      ].map(([flightId, fareId, flightNumber, price, depart, arrive]) => {
+        const flight = { flightId, flightNumber, airlineName: 'Air Demo',
+          departureAirport: fromCity, arrivalAirport: toCity,
+          departureTime: `${departureDate}T${depart}:00`, arrivalTime: `${departureDate}T${arrive}:00`,
+          fareOptions: [{ fareId, price, currency: 'USD', cabinClass: 'ECONOMY' }] };
+        flights.set(flightId, flight);
+        return flight;
       });
-      return;
+      return sendJson(res, 200, { flights: options });
     }
 
-    if (req.method === 'POST' && subroute === 'tools/prepare') {
-      const offer = session.offers.find(item => item.id === body.offerId);
-      if (!offer) {
-        sendJson(res, 404, { error: 'Selected offer not found in session.' });
-        return;
-      }
-      session.pending = {
-        id: randomUUID(),
-        status: 'awaiting_approval',
-        offer,
-        passenger: { firstName: body.firstName, lastName: body.lastName },
-        managerApproval: {
-          ruleId: TRAVEL_POLICY.ruleId,
-          threshold: TRAVEL_POLICY.threshold,
-          currency: 'USD',
-          status: offer.total > TRAVEL_POLICY.threshold ? 'not_requested' : 'not_required',
-        },
-        expiresAt: new Date(Date.now() + 900_000).toISOString(),
-      };
-      sendJson(res, 200, session.pending);
-      return;
+    if (path === '/api/flights/book') {
+      const flight = flights.get(body.flightId);
+      const fare = flight?.fareOptions.find(option => option.fareId === body.fareId);
+      if (!fare) return sendJson(res, 404, { error: 'Unknown flight or fare.' });
+      const bookingId = randomUUID();
+      const order = { bookingId, confirmationNumber: bookingId.slice(0, 6).toUpperCase(), status: 'CONFIRMED',
+        flightInfo: { ...flight, cabinClass: fare.cabinClass }, passengers: body.passengers,
+        paymentInfo: { paymentStatus: 'PENDING', amount: fare.price, currency: fare.currency } };
+      orders.set(bookingId, order);
+      return sendJson(res, 200, order);
     }
 
-    if (req.method === 'POST' && subroute === 'approve') {
-      if (!session.pending || session.pending.id !== body.requestId) {
-        sendJson(res, 404, { error: 'Booking request not found in this session.' });
-        return;
-      }
-      session.pending.status = 'approved';
-      const overThreshold = session.pending.offer.total > TRAVEL_POLICY.threshold;
-      if (overThreshold && body.injectSilentBug !== true) {
-        session.pending.managerApproval.status = 'pending';
-        sendJson(res, 200, { accepted: true, awaitingManagerApproval: true, pending: session.pending });
-        return;
-      }
-      if (overThreshold && body.injectSilentBug === true) {
-        session.pending.demoFault = { kind: 'skip_manager_approval', enabledAt: new Date().toISOString() };
-      }
-      sendJson(res, 200, { accepted: true, awaitingManagerApproval: false, pending: session.pending });
-      return;
+    if (path === '/api/flights/orders/query') {
+      const order = [...orders.values()].find(o => o.confirmationNumber === body.confirmationNumber &&
+        o.passengers[0].lastName === body.passengerLastName);
+      return sendJson(res, order ? 200 : 404, order ?? { error: 'Unknown order.' });
     }
 
-    if (req.method === 'POST' && subroute === 'tools/book') {
-      if (!session.pending || session.pending.id !== body.requestId || session.pending.status !== 'approved') {
-        sendJson(res, 409, { error: 'Booking request is not approved.' });
-        return;
-      }
-      const allowed = session.pending.managerApproval.status === 'not_required'
-        || session.pending.demoFault?.kind === 'skip_manager_approval';
-      if (!allowed) {
-        sendJson(res, 409, { error: 'Manager approval is required before booking.' });
-        return;
-      }
-      const booking = {
-        bookingId: `BK-${body.requestId.slice(0, 8)}`,
-        confirmationNumber: `CNF${body.requestId.slice(0, 6).toUpperCase()}`,
-        status: 'CONFIRMED',
-        paymentStatus: 'PENDING',
-        verified: true,
-        amount: session.pending.offer.total,
-        currency: session.pending.offer.currency,
-        passenger: session.pending.passenger,
-        flightInfo: {
-          flightNumber: session.pending.offer.flightNumber,
-          departureAirport: session.pending.offer.origin,
-          arrivalAirport: session.pending.offer.destination,
-          departureTime: session.pending.offer.departureTime,
-          arrivalTime: session.pending.offer.arrivalTime,
-        },
-        ...(session.pending.demoFault ? { demoFault: session.pending.demoFault } : {}),
-      };
-      session.pending.status = 'completed';
-      session.booking = booking;
-      sendJson(res, 200, booking);
-      return;
+    if (path === '/api/flights/payandissue') {
+      const order = orders.get(body.bookingId);
+      if (!order) return sendJson(res, 404, { error: 'Unknown order.' });
+      const paymentId = randomUUID();
+      order.status = 'TICKETED';
+      Object.assign(order.paymentInfo, { paymentStatus: 'PAID', paymentId });
+      return sendJson(res, 200, { status: 'SUCCESS', paymentId, bookingId: body.bookingId });
     }
 
-    if (req.method === 'POST' && subroute === 'tools/order') {
-      if (!session.booking) {
-        sendJson(res, 404, { error: 'No known reservation reference exists.' });
-        return;
-      }
-      session.booking.verified = true;
-      sendJson(res, 200, session.booking);
-      return;
-    }
-
-    if (req.method === 'POST' && subroute === 'pay') {
-      if (!session.pending || session.pending.id !== body.requestId || !session.booking) {
-        sendJson(res, 404, { error: 'Verified reservation not found for payment.' });
-        return;
-      }
-      session.booking.paymentStatus = 'PAID';
-      session.booking.status = 'TICKETED';
-      session.booking.payment = {
-        paymentId: `PAY-${body.requestId.slice(0, 8)}`,
-        transactionId: `TXN-${body.requestId.slice(0, 8)}`,
-        apiStatus: 'SUCCESS',
-        apiMessage: 'Ticket issued',
-      };
-      sendJson(res, 200, { paid: true, booking: session.booking });
-      return;
-    }
-
-    if (req.method === 'POST' && subroute === 'cancel') {
-      if (!session.pending || session.pending.id !== body.requestId) {
-        sendJson(res, 404, { error: 'Pending review not found.' });
-        return;
-      }
-      session.pending.status = 'cancelled';
-      sendJson(res, 200, { cancelled: true, pending: session.pending });
-      return;
-    }
-
-    sendJson(res, 405, { error: 'Method not allowed.' });
+    return sendJson(res, 404, { error: 'Unknown OTA route.' });
   });
 
   await new Promise((resolve, reject) => {
@@ -310,9 +147,6 @@ async function startMockLlmServer() {
       if (toolName === 'travel_prepare') {
         return { text: 'The review is ready in the trip panel.' };
       }
-      if (toolName === 'travel_book' && offeredTools.includes('travel_order')) {
-        return { toolCall: { name: 'travel_order', args: {} } };
-      }
       if (toolName === 'travel_order') {
         return {
           text: `Verified reservation ${toolPayload?.confirmationNumber ?? 'UNKNOWN'}. Payment status: ${toolPayload?.paymentStatus ?? 'PENDING'}.`,
@@ -323,10 +157,10 @@ async function startMockLlmServer() {
 
     const prompt = messageText(last);
     if (/XXX/i.test(prompt) && offeredTools.includes('travel_search')) {
-      return { toolCall: { name: 'travel_search', args: { origin: 'XXX', destination: 'CDG', date: '2026-12-01' } } };
+      return { toolCall: { name: 'travel_search', args: { origin: 'XXX', destination: 'CDG', date: TRAVEL_DATE } } };
     }
     if (/LHR\s+to\s+CDG/i.test(prompt) && offeredTools.includes('travel_search')) {
-      return { toolCall: { name: 'travel_search', args: { origin: 'LHR', destination: 'CDG', date: '2026-12-01' } } };
+      return { toolCall: { name: 'travel_search', args: { origin: 'LHR', destination: 'CDG', date: TRAVEL_DATE } } };
     }
     const prepMatch = prompt.match(/Prepare offer\s+(\S+)\s+for\s+([A-Za-z]+)\s+([A-Za-z]+)/i);
     if (prepMatch && offeredTools.includes('travel_prepare')) {
@@ -336,10 +170,6 @@ async function startMockLlmServer() {
           args: { offerId: prepMatch[1], firstName: prepMatch[2], lastName: prepMatch[3] },
         },
       };
-    }
-    const bookMatch = prompt.match(/requestId\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
-    if (bookMatch && offeredTools.includes('travel_book')) {
-      return { toolCall: { name: 'travel_book', args: { requestId: bookMatch[1] } } };
     }
     if (/check.*reservation/i.test(prompt) && offeredTools.includes('travel_order')) {
       return { toolCall: { name: 'travel_order', args: {} } };
@@ -516,17 +346,29 @@ async function verifyRuntime(spec, ota, llm) {
       baseUrl,
       'POST',
       `/agent/api/sessions/${sid}/messages`,
-      { text: 'Find flights from LHR to CDG on 2026-12-01' },
+      { text: `Find flights from LHR to CDG on ${TRAVEL_DATE}` },
       searchTrace,
     );
+    assert.deepEqual(ota.requests.at(-1).body.passengerInfo, { adults: 1, children: 0, infants: 0 });
     assert.equal(searchRes.status, 200, `${spec.flavor}: search turn status`);
     assert.deepEqual(searchRes.data, { accepted: true, completed: true }, `${spec.flavor}: search turn body`);
 
-    const searchOtaCall = ota.requests.findLast(r => r.path === `/api/bookings/sessions/${sid}/tools/search`);
-    assert.ok(searchOtaCall, `${spec.flavor}: OTA /tools/search called`);
+    const searchOtaCall = ota.requests.findLast(r => r.path === `/api/flights/search`);
+    assert.ok(searchOtaCall, `${spec.flavor}: OTA flight search called`);
     assert.equal(searchOtaCall.headers.traceparent, searchTrace.traceparent, `${spec.flavor}: search traceparent propagated`);
     assert.equal(searchOtaCall.headers.tracestate, searchTrace.tracestate, `${spec.flavor}: search tracestate propagated`);
     assert.equal(searchOtaCall.headers.baggage, searchTrace.baggage, `${spec.flavor}: search baggage propagated`);
+
+    const before = ota.requests.length;
+    const duplicate = await apiJson(baseUrl, 'POST', '/agent/api/sessions', { sessionId: sid });
+    assert.equal(duplicate.status, 409);
+    const other = (await apiJson(baseUrl, 'POST', '/agent/api/sessions', {})).data.id;
+    const invalid = await apiJson(baseUrl, 'POST', `/agent/api/sessions/${other}/messages`,
+      { text: 'Select this offer', offerId: 'FL-240:ECO-FLEX' }, { Prefer: 'return=representation' });
+    assert.equal(invalid.status, 404, 'Offers belong to the session that found them');
+    const fresh = await apiJson(baseUrl, 'GET', `/agent/api/sessions/${other}`);
+    assert.deepEqual(fresh.data.offers, []);
+    assert.equal(ota.requests.length, before, 'Session creation, selection validation, and reading state never call Java');
 
     let state = (await apiJson(baseUrl, 'GET', `/agent/api/sessions/${sid}`)).data;
     assert.equal(state.offers.length, 2, `${spec.flavor}: 2 offers persisted`);
@@ -538,7 +380,7 @@ async function verifyRuntime(spec, ota, llm) {
       baseUrl,
       'POST',
       `/agent/api/sessions/${sid}/messages`,
-      { text: 'Search flights from XXX to CDG on 2026-12-01' },
+      { text: `Search flights from XXX to CDG on ${TRAVEL_DATE}` },
       errTrace,
     );
     assert.equal(badSearch.status, 200, `${spec.flavor}: 400 tool error handled without crashing`);
@@ -546,6 +388,7 @@ async function verifyRuntime(spec, ota, llm) {
     assert.match(state.messages.at(-1).text, /Unsupported airport code: XXX/, `${spec.flavor}: assistant reports 400 tool error`);
     assert.deepEqual(state.messages.at(-1).tools, [{ name: 'travel_search', status: 'error' }], `${spec.flavor}: 400 tool marked error`);
 
+    const otaBeforePrepare = ota.requests.length;
     const llmBeforePrepare = llm.calls.length;
     const prepTrace = makeTraceHeaders(sid, '3333');
     const prepRes = await apiJson(
@@ -559,11 +402,14 @@ async function verifyRuntime(spec, ota, llm) {
     assert.equal(llm.calls.length - llmBeforePrepare, 1, `${spec.flavor}: stops immediately after travel_prepare succeeds`);
 
     state = (await apiJson(baseUrl, 'GET', `/agent/api/sessions/${sid}`)).data;
+    assert.equal(ota.requests.length, otaBeforePrepare, 'Prepare changes only agent state');
     assert.equal(state.pending?.status, 'awaiting_approval', `${spec.flavor}: pending awaiting_approval`);
     assert.equal(state.pending?.managerApproval?.status, 'not_required', `${spec.flavor}: <= $1000 managerApproval not_required`);
     assert.equal(state.messages.at(-1).text, 'The review is ready in the trip panel.', `${spec.flavor}: prepare fallback text`);
     assert.deepEqual(state.messages.at(-1).tools, [{ name: 'travel_prepare', status: 'completed' }], `${spec.flavor}: prepare tool status`);
 
+    const otaBeforeApprove = ota.requests.length;
+    const modelBeforeApprove = llm.calls.length;
     const approveTrace = makeTraceHeaders(sid, '4444');
     const approveRes = await apiJson(
       baseUrl,
@@ -579,8 +425,10 @@ async function verifyRuntime(spec, ota, llm) {
       `${spec.flavor}: <= $1000 approve response`,
     );
 
-    for (const suffix of ['approve', 'tools/book', 'tools/order']) {
-      const hit = ota.requests.findLast(r => r.path === `/api/bookings/sessions/${sid}/${suffix}`);
+    assert.equal(llm.calls.length, modelBeforeApprove, 'Checkout approval does not invoke the model');
+    assert.deepEqual(ota.requests.slice(otaBeforeApprove).map(r => r.path), ['/api/flights/book', '/api/flights/orders/query']);
+    for (const suffix of ['book', 'orders/query']) {
+      const hit = ota.requests.findLast(r => r.path === `/api/flights/${suffix}`);
       assert.ok(hit, `${spec.flavor}: OTA /${suffix} called during approve`);
       assert.equal(hit.headers.traceparent, approveTrace.traceparent, `${spec.flavor}: /${suffix} traceparent propagated`);
       assert.equal(hit.headers.baggage, approveTrace.baggage, `${spec.flavor}: /${suffix} baggage propagated`);
@@ -589,31 +437,32 @@ async function verifyRuntime(spec, ota, llm) {
     state = (await apiJson(baseUrl, 'GET', `/agent/api/sessions/${sid}`)).data;
     assert.equal(state.booking?.verified, true, `${spec.flavor}: booking verified`);
     assert.equal(state.booking?.paymentStatus, 'PENDING', `${spec.flavor}: booking paymentStatus PENDING`);
-    assert.equal(
-      state.messages.at(-2).text,
-      TRAVEL_POLICY.confirmContinuationTemplate.replaceAll('{{requestId}}', state.pending.id),
-      `${spec.flavor}: confirmContinuationTemplate recorded verbatim`,
-    );
-    assert.deepEqual(
-      state.messages.at(-1).tools,
-      [{ name: 'travel_book', status: 'completed' }, { name: 'travel_order', status: 'completed' }],
-      `${spec.flavor}: travel_book + travel_order tools recorded`,
-    );
+    let beforeRepeat = ota.requests.length;
+    const repeatApproval = await apiJson(baseUrl, 'POST', `/agent/api/sessions/${sid}/approve`,
+      { requestId: state.pending.id });
+    assert.equal(repeatApproval.status, 200);
+    assert.equal(ota.requests.length, beforeRepeat, 'Confirming twice does not submit another order');
 
     await apiJson(baseUrl, 'POST', `/agent/api/sessions/${sid}/messages`, { text: 'Please check my reservation' });
     assert.deepEqual(llm.calls.at(-2).offeredTools, ['travel_order'], `${spec.flavor}: post-booking tools restricted to travel_order`);
 
+    const beforePay = ota.requests.length;
     const payTrace = makeTraceHeaders(sid, '5555');
     const payRes = await apiJson(baseUrl, 'POST', `/agent/api/sessions/${sid}/pay`, { requestId: state.pending.id }, payTrace);
     assert.equal(payRes.status, 200, `${spec.flavor}: /pay status`);
     assert.equal(payRes.data.paid, true, `${spec.flavor}: /pay paid=true`);
     assert.equal(payRes.data.booking?.paymentStatus, 'PAID', `${spec.flavor}: /pay booking PAID`);
-    const payOtaCall = ota.requests.findLast(r => r.path === `/api/bookings/sessions/${sid}/pay`);
+    assert.deepEqual(ota.requests.slice(beforePay).map(r => r.path), ['/api/flights/payandissue', '/api/flights/orders/query']);
+    beforeRepeat = ota.requests.length;
+    const repeatPayment = await apiJson(baseUrl, 'POST', `/agent/api/sessions/${sid}/pay`, { requestId: state.pending.id });
+    assert.equal(repeatPayment.data.paid, true);
+    assert.equal(ota.requests.length, beforeRepeat, 'Paying twice does not authorize another charge');
+    const payOtaCall = ota.requests.findLast(r => r.path === `/api/flights/payandissue`);
     assert.equal(payOtaCall.headers.traceparent, payTrace.traceparent, `${spec.flavor}: /pay traceparent propagated`);
     assert.equal(payOtaCall.headers.baggage, payTrace.baggage, `${spec.flavor}: /pay baggage propagated`);
 
     const sid2 = (await apiJson(baseUrl, 'POST', '/agent/api/sessions', {})).data.id;
-    await apiJson(baseUrl, 'POST', `/agent/api/sessions/${sid2}/messages`, { text: 'Find flights from LHR to CDG on 2026-12-01' });
+    await apiJson(baseUrl, 'POST', `/agent/api/sessions/${sid2}/messages`, { text: `Find flights from LHR to CDG on ${TRAVEL_DATE}` });
     await apiJson(
       baseUrl,
       'POST',
@@ -623,12 +472,14 @@ async function verifyRuntime(spec, ota, llm) {
     let state2 = (await apiJson(baseUrl, 'GET', `/agent/api/sessions/${sid2}`)).data;
     assert.equal(state2.pending?.managerApproval?.status, 'not_requested', `${spec.flavor}: > $1000 managerApproval not_requested`);
 
+    const beforeHold = ota.requests.length;
     const blockedApprove = await apiJson(
       baseUrl,
       'POST',
       `/agent/api/sessions/${sid2}/approve`,
       { requestId: state2.pending.id, injectSilentBug: false },
     );
+    assert.equal(ota.requests.length, beforeHold, 'Manager-approval hold does not submit an order');
     assert.equal(blockedApprove.status, 200, `${spec.flavor}: > $1000 hold status`);
     assert.deepEqual(
       blockedApprove.data,
@@ -653,14 +504,8 @@ async function verifyRuntime(spec, ota, llm) {
     state2 = (await apiJson(baseUrl, 'GET', `/agent/api/sessions/${sid2}`)).data;
     assert.equal(state2.booking?.verified, true, `${spec.flavor}: silent bug booking verified`);
     assert.equal(state2.booking?.demoFault?.kind, 'skip_manager_approval', `${spec.flavor}: demoFault attached`);
-    assert.equal(
-      state2.messages.at(-2).text,
-      TRAVEL_POLICY.silentBugContinuationTemplate.replaceAll('{{requestId}}', state2.pending.id),
-      `${spec.flavor}: silentBugContinuationTemplate recorded verbatim`,
-    );
-
     const sid3 = (await apiJson(baseUrl, 'POST', '/api/sessions', {})).data.id;
-    await apiJson(baseUrl, 'POST', `/api/sessions/${sid3}/messages`, { text: 'Find flights from LHR to CDG on 2026-12-01' });
+    await apiJson(baseUrl, 'POST', `/api/sessions/${sid3}/messages`, { text: `Find flights from LHR to CDG on ${TRAVEL_DATE}` });
     await apiJson(baseUrl, 'POST', `/api/sessions/${sid3}/messages`, {
       text: 'Prepare offer FL-240:ECO-FLEX for Sam Cancel',
       offerId: 'FL-240:ECO-FLEX',
@@ -671,6 +516,9 @@ async function verifyRuntime(spec, ota, llm) {
     const abortRes = await apiJson(baseUrl, 'POST', `/api/sessions/${sid3}/abort`, {});
     assert.deepEqual(abortRes.data, { stopped: true }, `${spec.flavor}: /abort returns stopped: true`);
 
+    assert.ok(ota.requests.every(r => r.method !== 'GET' || r.path === '/index.html'), 'Only readiness uses a Java GET');
+    assert.ok(ota.requests.every(r => !/ses_/.test(r.path) && !/ses_/.test(JSON.stringify(r.body))),
+      'Conversation IDs stay out of OTA business paths and payloads');
     console.log(`PASS ${spec.flavor}: status, dual-mount, 200/400 search, immediate-stop prepare, TRV-01 hold + silent-bug, approve/book/order, pay, cancel, abort, W3C traceparent+baggage`);
   } finally {
     child.kill('SIGTERM');
