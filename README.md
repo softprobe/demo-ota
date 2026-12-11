@@ -2,7 +2,7 @@
 
 Travel OTA reference application for Softprobe demos, tutorials, and end-to-end verification across Arex, Blackbox, UI Testing, and Lisa.
 
-Every application flavor packages into one container exposing port `8080` with zero Docker Compose files inside this repository. Upstream airline inventory uses the hosted NDC 21.3 service at `https://spair.softprobe.ai/ndc/v21.3`.
+Every application flavor packages into one container exposing port `8080`. Upstream airline inventory uses the hosted NDC 21.3 service at `https://spair.softprobe.ai/ndc/v21.3`.
 
 ## Architecture
 
@@ -10,8 +10,8 @@ Each single-container image runs only the processes needed for its flavor behind
 
 - `apps/ota-web/` serves the traditional multi-page flight booking web app at `/`.
 - `apps/chat-web/` serves the AI travel assistant web app at `/agent` in AI flavors.
-- `agents/vercel-ai/`, `agents/langgraph-py/`, and `agents/google-adk-py/` implement the stateless `/agent/api/*` HTTP contract over `contracts/`.
-- `services/travel-ota/` runs the Java 21 Spring Boot backend on `127.0.0.1:8081` with all nine `NdcHttpRouter` HTTP client libraries, PostgreSQL persistence on `127.0.0.1:5432`, and `TRV-01` manager-approval policy state.
+- `agents/vercel-ai/`, `agents/langgraph-py/`, and `agents/google-adk-py/` own conversation state and expose the shared `/agent/api/*` HTTP contract.
+- `services/travel-ota/` runs the Java 21 Spring Boot backend on `127.0.0.1:8081` with all nine `NdcHttpRouter` HTTP client libraries, PostgreSQL persistence on `127.0.0.1:5432`, orders, and payments. The agent runtimes enforce `TRV-01` before submitting an order.
 - `services/ota-sandbox/` runs a static Go service for payment authorization on `127.0.0.1:8082` and confirmation notifications on `127.0.0.1:8083`, plus `/__sandbox/deliveries` inspection.
 
 ## Published Docker images
@@ -64,6 +64,16 @@ Model provider variables supported across `vercel-ai`, `langgraph-py`, and `goog
 - `OPENAI_API_KEY` for OpenAI
 - `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` for Anthropic
 - `AI_COMPATIBLE_BASE_URL` and optional `AI_COMPATIBLE_API_KEY` for OpenAI-compatible endpoints
+
+## Local Blackbox travel demo
+
+```sh
+./scripts/start-travel-demo
+```
+
+This starts local Blackbox and the v1 Vercel AI SDK travel assistant and prepares the session label used for dataset export. The [demo runbook](docker/blackbox-local/README.md) covers prerequisites, labeling, export, and switching to v2.
+
+Run `./scripts/eval-passenger-name` to replay the Alex Chen name check on V1 and V2 with Promptfoo. The command prints the two Blackbox trace links. To use a dataset exported from Explorer SQL, pass the downloaded JSONL path as its argument.
 
 ## Local verification
 

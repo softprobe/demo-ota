@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+lisa_repo=${LISA_REPO:-"$root/../dev/lisa"}
+export TRAVEL_LISA_DEMO_DIR="$root/docker/travel-lisa"
+compose=(docker compose -p travel-lisa)
+config="${XDG_CONFIG_HOME:-$HOME/.config}/demo-ota/model.env"
+if [[ -f "$config" ]]; then compose+=(--env-file "$config"); fi
+compose+=(-f "$lisa_repo/compose.yaml" -f "$TRAVEL_LISA_DEMO_DIR/compose.yaml")
+blackbox="http://127.0.0.1:${BLACKBOX_PORT:-18795}"
+curl -fsS "$blackbox/health" >/dev/null
+if ! docker image inspect travel-lisa-runtime >/dev/null 2>&1; then
+  "${compose[@]}" build lisa
+fi
+"${compose[@]}" up -d --no-build lisa
+python3 "$TRAVEL_LISA_DEMO_DIR/policy.py" "http://127.0.0.1:${LISA_PUBLIC_PORT:-8082}"
+"${compose[@]}" up -d --no-build --wait monitor
+for id in "$@"; do "${compose[@]}" exec -T monitor python /demo/monitor.py "$id"; done
+printf 'Lisa: http://127.0.0.1:%s/\nBlackbox findings: %s/?tab=findings\n' "${LISA_PUBLIC_PORT:-8082}" "$blackbox"

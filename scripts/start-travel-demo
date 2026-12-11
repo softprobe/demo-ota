@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../docker/blackbox-local"
+
+export BLACKBOX_PORT="${BLACKBOX_PORT:-18795}"
+export TRAVEL_AGENT_VERSION="${TRAVEL_AGENT_VERSION:-v1}"
+case "$TRAVEL_AGENT_VERSION" in
+  v1|v2) ;;
+  *) echo 'TRAVEL_AGENT_VERSION must be v1 or v2.' >&2; exit 2 ;;
+esac
+compose=(docker compose -f compose.yaml)
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/demo-ota"
+if [[ -f "$config_dir/blackbox.env" ]]; then compose+=(--env-file "$config_dir/blackbox.env"); fi
+model_env="$config_dir/model.env"
+if [[ -f "$model_env" ]]; then
+  compose+=(--env-file "$model_env")
+elif [[ -z "${OPENAI_API_KEY:-}" && -z "${GOOGLE_GENERATIVE_AI_API_KEY:-}" ]]; then
+  echo "Set OPENAI_API_KEY or GOOGLE_GENERATIVE_AI_API_KEY in the shell or $model_env." >&2
+  exit 2
+fi
+
+"${compose[@]}" up -d --build --wait explorer travel-agent obi
+blackbox_url="http://127.0.0.1:$BLACKBOX_PORT"
+python3 configure-label.py "$blackbox_url"
+printf '\nVercel AI travel agent %s and Java OBI are ready.\nBlackbox:   %s/?range=7d&tab=sessions\nTravel OTA: http://127.0.0.1:18080/agent\n' "$TRAVEL_AGENT_VERSION" "$blackbox_url"

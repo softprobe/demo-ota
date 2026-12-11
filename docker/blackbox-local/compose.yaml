@@ -1,0 +1,143 @@
+name: demo-ota-blackbox
+
+services:
+  catalog:
+    image: postgres:17-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+    environment:
+      POSTGRES_DB: blackbox_demo
+      POSTGRES_USER: ducklake
+      POSTGRES_HOST_AUTH_METHOD: trust
+    networks: [catalog]
+    volumes:
+      - catalog:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "ducklake", "-d", "blackbox_demo"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  blackbox:
+    # v2.1 server tree at softprobe/dev@5cdc2fc, with the SQL-enabled Explorer.
+    image: ${BLACKBOX_DEMO_IMAGE:?Set BLACKBOX_DEMO_IMAGE to a SQL-enabled local Blackbox server image}
+    platform: linux/amd64
+    depends_on:
+      catalog:
+        condition: service_healthy
+    environment:
+      AUTH_MODE: local
+      LOCAL_WORKSPACE_ID: 00000000-0000-4000-8000-000000000001
+      SOFTPROBE_BLACKBOX_UI_LISTEN_ADDR: 0.0.0.0:8091
+      SOFTPROBE_GRPC_DISABLE: "1"
+      DATABASE_URL: postgres://ducklake@catalog:5432/blackbox_demo
+    networks: [default, catalog]
+    volumes:
+      - ./thelake.yaml:/app/config.yaml:ro
+      - warehouse:/home/softprobe
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8091/health"]
+      interval: 3s
+      timeout: 5s
+      start_period: 120s
+      retries: 20
+
+  explorer:
+    image: openresty/openresty:alpine@sha256:8994aa2aaab5f52fe4de69264af620b4b5da47dfd418e862bbcd931e11a60e83
+    depends_on:
+      blackbox:
+        condition: service_healthy
+    volumes:
+      - ./explorer.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "127.0.0.1:${BLACKBOX_PORT:-18795}:8091"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8091/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  travel-agent:
+    profiles: [travel]
+    image: demo-ota-blackbox-travel-agent
+    build:
+      context: ../..
+      dockerfile: docker/blackbox-local/Dockerfile
+    depends_on:
+      blackbox:
+        condition: service_healthy
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        INGESTION_KEY="$$(node /opt/demo/seed-travel-agent.mjs)"
+        export INGESTION_KEY
+        exec /entrypoint.sh
+    environment:
+      SOFTPROBE_BASE_URL: http://blackbox:8091
+      BLACKBOX_JAVA_CAPTURE: none
+      OTEL_SERVICE_NAME: travel-ota
+      TRAVEL_PROVIDER: openai
+      TRAVEL_AGENT_VERSION: ${TRAVEL_AGENT_VERSION:-v1}
+      SOFTPROBE_AGENT_NAME: travel-agent
+      SOFTPROBE_ENVIRONMENT: Local
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://blackbox:8091/v1/traces
+      SOFTPROBE_WEB_TRACES_ENDPOINT: http://127.0.0.1:${BLACKBOX_PORT:-18795}/v1/traces
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GOOGLE_GENERATIVE_AI_API_KEY: ${GOOGLE_GENERATIVE_AI_API_KEY:-}
+    ports:
+      - "127.0.0.1:18080:8080"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8080/agent/api/status').then(r => r.json()).then(s => process.exit(s.ready && s.runtimeFlavor === 'vercel-ai' ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 5s
+      timeout: 5s
+      start_period: 90s
+      retries: 10
+
+  obi:
+    profiles: [travel]
+    image: demo-ota-blackbox-travel-agent
+    privileged: true
+    pid: service:travel-agent
+    network_mode: service:travel-agent
+    depends_on:
+      travel-agent:
+        condition: service_healthy
+    volumes:
+      - /sys/fs/bpf:/sys/fs/bpf
+      - /sys/fs/cgroup:/sys/fs/cgroup:ro
+      - /sys/kernel/debug:/sys/kernel/debug
+      - /sys/kernel/tracing:/sys/kernel/tracing
+    environment:
+      OTEL_SERVICE_NAME: travel-ota
+      OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=Local
+      SOFTPROBE_BASE_URL: http://blackbox:8091
+      SOFTPROBE_AGENT_NAME: travel-agent
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        node /opt/demo/configure-obi.mjs
+        exec /usr/local/bin/obi --config /tmp/obi.yaml > /tmp/obi.log 2>&1
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          grep -q 'Launching p.Tracer' /tmp/obi.log &&
+          ! grep -q 'unable to attach java agent' /tmp/obi.log &&
+          grep -q libobijni /proc/$$(pgrep -xo java)/maps
+      interval: 2s
+      timeout: 3s
+      start_period: 120s
+      retries: 30
+
+networks:
+  catalog:
+    internal: true
+
+volumes:
+  catalog:
+  warehouse:

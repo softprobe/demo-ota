@@ -1,0 +1,15 @@
+**
+!apps/chat-web/app.js
+!agents/vercel-ai/server.mjs
+!docker/blackbox-local/seed-travel-agent.mjs
+!docker/blackbox-local/init-vercel-demo.mjs
+!docker/blackbox/10-blackbox.sh
+!docker/blackbox-local/configure-obi.mjs
+!docker/blackbox/obi.yaml.template
+!agents/vercel-ai/booking.mjs
+!pom.xml
+!services/travel-ota/pom.xml
+!services/travel-ota/src/
+!services/travel-ota/src/**
+!contracts/
+!contracts/**

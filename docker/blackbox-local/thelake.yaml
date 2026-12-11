@@ -1,0 +1,8 @@
+server:
+  host: "0.0.0.0"
+  port: 8090
+ducklake:
+  workspace_scope_mode: isolated
+  metadata_path: "host=catalog port=5432 dbname=blackbox_demo user=ducklake"
+  data_path: "/home/softprobe/warehouse/"
+  extension_path: "/app/dist/ducklake.duckdb_extension"

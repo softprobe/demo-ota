@@ -37,7 +37,7 @@ js_escape() {
 }
 
 JS_KEY="$(js_escape "${INGESTION_KEY}")"
-JS_ENDPOINT="$(js_escape "${TRACES_ENDPOINT}")"
+JS_ENDPOINT="$(js_escape "${SOFTPROBE_WEB_TRACES_ENDPOINT:-${TRACES_ENDPOINT}}")"
 JS_ENV="$(js_escape "${ENVIRONMENT_NAME}")"
 JS_OTA_SVC="$(js_escape "${OTA_WEB_SERVICE}")"
 JS_CHAT_SVC="$(js_escape "${CHAT_WEB_SERVICE}")"
@@ -68,11 +68,22 @@ if (window.RecordSdk && !window.__softprobeSession) {
 EOF_OTA_JS
 
 cat >/opt/softprobe/web/chat-init.js <<EOF_CHAT_JS
-if (window.RecordSdk && !window.__softprobeSession) {
+window.onTravelConversation = async function (sessionId) {
+  if (!window.RecordSdk) return;
+  const current = window.__softprobeSession;
+  if (current) {
+    if (current.sessionId !== sessionId) {
+      current.stop();
+      await current.setSessionId(sessionId);
+      current.record();
+    }
+    return;
+  }
   window.__softprobeSession = window.RecordSdk.init({
+    sessionId,
     ingestionKey: "${JS_KEY}",
     serviceName: "${JS_CHAT_SVC}",
-    captureSemanticActions: true,
+    captureSemanticActions: false,
     inputCapture: "secrets-only",
     otlp: {
       tracesEndpoint: "${JS_ENDPOINT}",
@@ -92,7 +103,7 @@ if (window.RecordSdk && !window.__softprobeSession) {
       ]
     }
   });
-}
+};
 EOF_CHAT_JS
 
 cat >/etc/nginx/demo-ota.d/blackbox.conf <<'NGINX_COMMON'
