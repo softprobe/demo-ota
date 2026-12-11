@@ -1,0 +1,39 @@
+services:
+  lisa:
+    image: travel-lisa-runtime
+    command: ["uvicorn", "demo_lisa:app", "--app-dir", "/demo", "--host", "0.0.0.0", "--port", "8082"]
+    environment:
+      LISA_BASE_URL: https://api.openai.com/v1
+      LISA_MODEL: openai/gpt-6-luna
+      LISA_API_KEY: ${OPENAI_API_KEY:?Set the demo OpenAI key}
+      # Lisa uses this setting as the judge model in its evaluation identity.
+      GEMINI_MODEL_NAME: gpt-6-luna
+    volumes:
+      - ${TRAVEL_LISA_DEMO_DIR:?}/demo_lisa.py:/demo/demo_lisa.py:ro
+  lisa-provision:
+    image: travel-lisa-runtime
+  monitor:
+    image: travel-lisa-runtime
+    entrypoint: ["python", "-u", "/demo/monitor.py"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time; assert time.time()-os.stat('/tmp/travel-lisa-poll').st_mtime < 90"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    environment:
+      LISA_DATABASE_READ_URL: postgresql://lisa_reader:${LISA_DATABASE_READER_PASSWORD:-lisa_reader_local}@lisa-postgres:5432/lisa
+      LISA_WORKSPACE_ID: ${LISA_WORKSPACE_ID:-550e8400-e29b-41d4-a716-446655440000}
+      LISA_DATA_DIR: /var/lib/lisa/workspaces
+    volumes:
+      - ${TRAVEL_LISA_DEMO_DIR:?}/monitor.py:/demo/monitor.py:ro
+      - ${TRAVEL_LISA_DEMO_DIR:?}/policy.py:/demo/policy.py:ro
+      - lisa-data:/var/lib/lisa:ro
+      - monitor-state:/home/lisa
+    networks: [default, blackbox]
+volumes:
+  monitor-state:
+networks:
+  blackbox:
+    external: true
+    name: demo-ota-blackbox_default

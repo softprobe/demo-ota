@@ -65,7 +65,7 @@ The web search form uses airport codes `LHR` and `CDG` for the requested route i
 
 The server requires a departure date but does not reject past dates. Set the app's default to 14 days after the current date and let the user choose another future date. The backend smoke script computes a new date for every run.
 
-Use fictional passenger details. The existing session-booking implementation uses nationality `US` and the sandbox card `4111111111111111`, expiry `12/28`, and CVV `123` in [`BookingSessionService.java`](../../services/travel-ota/src/main/java/org/example/booking/BookingSessionService.java#L496-L509) and [the card validation path](../../services/travel-ota/src/main/java/org/example/booking/BookingSessionService.java#L806-L822). The smoke script uses fictional names, a test passport number, `travel-demo@example.com`, and that sandbox card. Never enter a real card or identity number.
+The smoke script uses fictional passenger details, a test passport number, `travel-demo@example.com`, and the sandbox card `4111111111111111` with expiry `12/28` and CVV `123`.
 
 ## Docker backend and simulator networking
 

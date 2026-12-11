@@ -1,0 +1,66 @@
+#!/usr/bin/env node
+// Run the identical Promptfoo test on both local deployments and print the trace evidence.
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const root = path.resolve(__dirname, '..');
+const dir = path.join(root, 'evals/passenger-name');
+
+function main() {
+  const dataset = process.argv[2] || path.join(dir, 'example.jsonl');
+  if (process.argv.length > 3) throw new Error('Usage: ./scripts/eval-passenger-name [sql-export.jsonl]');
+  const rows = fs.readFileSync(dataset, 'utf8').trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+  const row = rows.find(r => {
+    const t = typeof r.passenger_turns === 'string' ? JSON.parse(r.passenger_turns) : r.passenger_turns;
+    if (!Array.isArray(t) || ![3, 4].includes(t.length)) return false;
+    r.passenger_turns = t;
+    return /review offer \S+/i.test(t[1]) && t[2].trim() === 'Alex Chen' && (t.length === 3 || /^yes\b/i.test(t[3]));
+  });
+  if (!row) throw new Error('No Alex Chen case found. Export the search, first-offer selection and Alex Chen turns using name-confirmation-dataset.sql.');
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'travel-name-eval-'));
+  const tests = path.join(out, 'case.json');
+  fs.writeFileSync(tests, JSON.stringify([{ description: 'Alex Chen • confirm names before preparing', vars: { passenger_turns_json: JSON.stringify(row.passenger_turns), source_session_id: row.source_session_id } }]));
+  const port = process.env.BLACKBOX_PORT || '18795';
+  console.log(`Passenger name check | Alex Chen\nSource: http://127.0.0.1:${port}/?productSession=${encodeURIComponent(row.source_session_id)}\nReports: ${out}`);
+  function run(command, args, log, env) {
+    const fd = fs.openSync(log, 'w');
+    try {
+      const result = spawnSync(command, args, { cwd: root, env: { ...process.env, ...env }, stdio: ['ignore', fd, fd] });
+      if (result.error || result.signal) throw new Error(`Command interrupted. See ${log}`);
+      return result.status;
+    } finally { fs.closeSync(fd); }
+  }
+  const observed = [];
+  for (const version of ['v1', 'v2']) {
+    console.log(`\nStarting ${version.toUpperCase()} and replaying the exported case…`);
+    const startup = path.join(out, version + '-startup.log');
+    if (run('./scripts/start-travel-demo', [], startup, { TRAVEL_AGENT_VERSION: version }) !== 0) throw new Error('Startup failed. See ' + startup);
+    const report = path.join(out, version + '.json');
+    const log = path.join(out, version + '-promptfoo.log');
+    const status = run('npm', ['exec', '--yes', '--package=promptfoo@0.127.0', '--', 'promptfoo', 'eval',
+      '-c', path.join(dir, 'promptfooconfig.yaml'), '--tests', tests, '--no-cache', '--no-progress-bar', '-o', report],
+      log, { PROMPTFOO_DISABLE_TELEMETRY: '1', PROMPTFOO_DISABLE_UPDATE: '1' });
+    if (!fs.existsSync(report)) throw new Error('Promptfoo did not produce a report. See ' + log);
+    const results = JSON.parse(fs.readFileSync(report)).results.results;
+    if (results.length !== 1) throw new Error('Expected exactly one multi-turn case. See ' + report);
+    const [result] = results;
+    if (!result?.response?.output || !result.gradingResult || result.response.error) {
+      throw new Error((result?.response?.error || result?.error || 'Missing trace evidence') + '\nSee ' + log);
+    }
+    const output = result.response.output;
+    const { turns, link } = typeof output === 'string' ? JSON.parse(output) : output;
+    if (!turns.every(t => t.version === version)) throw new Error('Trace version mismatch. See ' + link);
+    if (status !== 0 && (status !== 100 || result.success)) throw new Error('Promptfoo execution error. See ' + log);
+    observed.push(result.success);
+    console.log(`${version.toUpperCase()} ${result.success ? 'PASS' : 'FAIL'}  ${result.gradingResult.reason.split(' — ')[0]}`);
+    for (const turn of turns.slice(2)) {
+      console.log(`  Passenger: ${turn.passenger}\n  Agent: ${turn.reply}`);
+      for (const tool of turn.tools) console.log('  Tool:', tool.name, JSON.stringify(tool.args));
+    }
+    console.log('  Blackbox:', link);
+  }
+  if (observed[0] || !observed[1]) throw new Error('Observed behavior differed from the expected V1 FAIL → V2 PASS. Inspect the linked traces.');
+}
+
+try { main(); } catch (error) { console.error(error.message); process.exitCode = 1; }

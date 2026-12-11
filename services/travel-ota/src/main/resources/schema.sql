@@ -36,10 +36,3 @@ CREATE TABLE IF NOT EXISTS ota_payments (
 );
 
 CREATE INDEX IF NOT EXISTS idx_ota_payments_booking ON ota_payments (booking_id);
-
-CREATE TABLE IF NOT EXISTS ota_booking_sessions (
-    session_id VARCHAR(128) PRIMARY KEY,
-    offers_json TEXT NOT NULL,
-    pending_json TEXT,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
-);

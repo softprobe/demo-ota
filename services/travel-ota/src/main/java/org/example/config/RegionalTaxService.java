@@ -30,6 +30,7 @@ public class RegionalTaxService {
                 }
                 for (FlightSearchResponse.FareOption fare : flight.getFareOptions()) {
                     if (fare != null && fare.getPrice() != null) {
+                        fare.setBasePrice(fare.getPrice());
                         fare.setPrice(withTax(fare.getPrice(), multiplier));
                     }
                 }

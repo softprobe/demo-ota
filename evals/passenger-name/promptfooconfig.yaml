@@ -1,0 +1,9 @@
+description: Confirm the passenger's first and last names before preparing the itinerary
+prompts:
+  - 'Alex Chen'
+providers:
+  - file://provider.cjs
+defaultTest:
+  assert:
+    - type: javascript
+      value: file://grade.cjs

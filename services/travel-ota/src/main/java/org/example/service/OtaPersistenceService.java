@@ -29,8 +29,6 @@ public class OtaPersistenceService {
             String paymentStatus,
             String contactEmail) {}
 
-    public record BookingSessionRow(String sessionId, String offersJson, String pendingJson) {}
-
     private static final DateTimeFormatter ISO = DateTimeFormatter.ISO_LOCAL_DATE_TIME;
 
     private final JdbcTemplate jdbcTemplate;
@@ -41,15 +39,6 @@ public class OtaPersistenceService {
         this.mapper = new ObjectMapper()
                 .registerModule(new JavaTimeModule())
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
-    }
-
-    public long countOrdersForRoute(String departureAirport, String arrivalAirport) {
-        Long count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM ota_orders WHERE departure_airport = ? AND arrival_airport = ?",
-                Long.class,
-                departureAirport,
-                arrivalAirport);
-        return count == null ? 0L : count;
     }
 
     public void upsertOrderFromBooking(BookingRequest request, BookingResponse response) {
@@ -206,22 +195,6 @@ public class OtaPersistenceService {
         return rows.stream().findFirst();
     }
 
-    public Optional<OrderSummary> findOrderByConfirmation(String confirmationNumber) {
-        if (confirmationNumber == null || confirmationNumber.isBlank()) {
-            return Optional.empty();
-        }
-        List<OrderSummary> rows = jdbcTemplate.query(
-                "SELECT booking_id, confirmation_number, status, payment_status, contact_email FROM ota_orders WHERE confirmation_number = ?",
-                (rs, rowNum) -> new OrderSummary(
-                        rs.getString("booking_id"),
-                        rs.getString("confirmation_number"),
-                        rs.getString("status"),
-                        rs.getString("payment_status"),
-                        rs.getString("contact_email")),
-                confirmationNumber);
-        return rows.stream().findFirst();
-    }
-
     public void markOrderRefunded(String bookingId) {
         if (bookingId == null || bookingId.isBlank()) {
             return;
@@ -283,40 +256,6 @@ public class OtaPersistenceService {
         jdbcTemplate.update(
                 "UPDATE ota_orders SET updated_at = CURRENT_TIMESTAMP WHERE booking_id = ?",
                 bookingId);
-    }
-
-    public Optional<BookingSessionRow> loadBookingSession(String sessionId) {
-        List<BookingSessionRow> rows = jdbcTemplate.query(
-                "SELECT session_id, offers_json, pending_json FROM ota_booking_sessions WHERE session_id = ?",
-                (rs, rowNum) -> new BookingSessionRow(
-                        rs.getString("session_id"),
-                        rs.getString("offers_json"),
-                        rs.getString("pending_json")),
-                sessionId);
-        return rows.stream().findFirst();
-    }
-
-    public void saveBookingSession(String sessionId, String offersJson, String pendingJson) {
-        int updated = jdbcTemplate.update(
-                "UPDATE ota_booking_sessions SET offers_json = ?, pending_json = ?, updated_at = CURRENT_TIMESTAMP WHERE session_id = ?",
-                offersJson,
-                pendingJson,
-                sessionId);
-        if (updated == 0) {
-            try {
-                jdbcTemplate.update(
-                        "INSERT INTO ota_booking_sessions (session_id, offers_json, pending_json) VALUES (?, ?, ?)",
-                        sessionId,
-                        offersJson,
-                        pendingJson);
-            } catch (DuplicateKeyException ignored) {
-                jdbcTemplate.update(
-                        "UPDATE ota_booking_sessions SET offers_json = ?, pending_json = ?, updated_at = CURRENT_TIMESTAMP WHERE session_id = ?",
-                        offersJson,
-                        pendingJson,
-                        sessionId);
-            }
-        }
     }
 
     private String toJson(Object value) {

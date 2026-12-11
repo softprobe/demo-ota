@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 from typing import Any
 from urllib.parse import urlparse
 from uuid import uuid4
@@ -21,6 +22,8 @@ import httpx
 import uvicorn
 
 HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE.parent / "python-travel"))
+from trip import ApiError, Trip
 HOST = os.environ.get("AGENT_HOST", "127.0.0.1")
 PORT = int(os.environ.get("AGENT_PORT", "4311"))
 OTA_BASE_URL = os.environ.get("TRAVEL_OTA_BASE_URL", "http://127.0.0.1:8081").rstrip("/")
@@ -40,18 +43,12 @@ SECRET_KEYS = ("GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GEMINI_KEY", "
 MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$")
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 NAME_REPLY_RE = re.compile(r"^[A-Za-z][A-Za-z' -]{0,9}\s+[A-Za-z][A-Za-z' -]{0,9}$")
-ALL_TOOLS = ["travel_search", "travel_prepare", "travel_book", "travel_order"]
+ALL_TOOLS = ["travel_search", "travel_prepare", "travel_order"]
 APP_NAME, USER_ID = "demo-ota", "traveler"
 
 trace_headers_var: ContextVar[dict[str, str]] = ContextVar("trace_headers", default={})
 session_service = InMemorySessionService()
 sessions: dict[str, dict[str, Any]] = {}
-
-
-class ApiError(Exception):
-    def __init__(self, message: str, status_code: int = 400) -> None:
-        super().__init__(message)
-        self.status_code = status_code
 
 
 def clean_error(exc: BaseException) -> str:
@@ -120,7 +117,7 @@ def system_prompt_for_today() -> str:
 
 
 async def ota_request(method: str, path: str, body: dict[str, Any] | None = None, timeout: float = 30.0) -> tuple[int, dict[str, Any]]:
-    headers = {**trace_headers_var.get(), "Accept": "application/json"}
+    headers = {"Accept": "application/json", **(trace_headers_var.get() if method == "POST" else {})}
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
         resp = await client.request(method, f"{OTA_BASE_URL}{path}", headers=headers, json=body)
     if not resp.text:
@@ -160,30 +157,28 @@ async def execute_turn(session: dict[str, Any], prompt_text: str, allowed_names:
     prepared = False
     sid = session["id"]
 
-    async def invoke(name: str, suffix: str, payload: dict[str, Any]) -> dict[str, Any]:
+    async def invoke(name: str, payload: dict[str, Any]) -> dict[str, Any]:
         nonlocal prepared
-        status, data = await ota_request("POST", f"/api/bookings/sessions/{sid}/tools/{suffix}", payload)
-        if status >= 400:
+        try:
+            data = await session["trip"].tool(name, payload)
+        except (ApiError, httpx.HTTPError) as exc:
             turn_tools.append({"name": name, "status": "error"})
-            return {"error": data.get("error") if isinstance(data.get("error"), str) else f"Travel operation failed (HTTP {status})."}
+            return {"error": clean_error(exc)}
         turn_tools.append({"name": name, "status": "completed"})
         if name == "travel_prepare":
             prepared = True
         return data
 
     async def travel_search(origin: str, destination: str, date: str) -> dict[str, Any]:
-        return await invoke("travel_search", "search", {"origin": origin, "destination": destination, "date": date})
+        return await invoke("travel_search", {"origin": origin, "destination": destination, "date": date})
 
     async def travel_prepare(offerId: str, firstName: str, lastName: str) -> dict[str, Any]:
-        return await invoke("travel_prepare", "prepare", {"offerId": offerId, "firstName": firstName, "lastName": lastName})
-
-    async def travel_book(requestId: str) -> dict[str, Any]:
-        return await invoke("travel_book", "book", {"requestId": requestId})
+        return await invoke("travel_prepare", {"offerId": offerId, "firstName": firstName, "lastName": lastName})
 
     async def travel_order() -> dict[str, Any]:
-        return await invoke("travel_order", "order", {})
+        return await invoke("travel_order", {})
 
-    fn_map = {"travel_search": travel_search, "travel_prepare": travel_prepare, "travel_book": travel_book, "travel_order": travel_order}
+    fn_map = {"travel_search": travel_search, "travel_prepare": travel_prepare, "travel_order": travel_order}
     for k, fn in fn_map.items():
         fn.__doc__ = TOOL_DESCRIPTIONS[k]
 
@@ -267,7 +262,7 @@ async def status_endpoint() -> dict[str, Any]:
         except httpx.HTTPError:
             break
     return {
-        "ready": bool(providers) and travel, "runtime": True, "runtimeFlavor": "google-adk-py", "providers": providers,
+        "ready": bool(providers) and travel, "runtime": True, "runtimeFlavor": "google-adk-py", "acceptsClientSessionId": True, "providers": providers,
         "defaultProvider": def_prov, "defaultModel": def_model, "model": f"{def_prov}/{def_model}" if def_prov else "No provider configured",
         "travel": travel, "environment": "local synthetic demo", "defaultDate": (datetime.now(timezone.utc) + timedelta(days=7)).strftime("%Y-%m-%d"),
         "conversationLimit": None, "conversationsUsed": sum(1 for s in sessions.values() if s["used"]),
@@ -276,28 +271,33 @@ async def status_endpoint() -> dict[str, Any]:
 
 @app.post("/api/sessions", status_code=201)
 async def create_session_endpoint(request: Request) -> dict[str, Any]:
-    body = await parse_json(request, {"provider", "model"})
+    body = await parse_json(request, {"provider", "model", "sessionId"})
     provider, model = resolve_selection(body.get("provider"), body.get("model"))
-    sid = f"ses_{uuid4()}"
-    st, data = await ota_request("GET", f"/api/bookings/sessions/{sid}")
-    if st >= 400:
-        raise ApiError(data.get("error") or f"Travel service returned HTTP {st}.", 502)
+    sid = body.get("sessionId", f"ses_{uuid4()}")
+    if not isinstance(sid, str) or not re.fullmatch(
+        r"ses_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", sid
+    ):
+        raise ApiError("Invalid new conversation ID.")
+    if sid in sessions:
+        raise ApiError("This conversation already exists.", 409)
     await session_service.create_session(app_name=APP_NAME, user_id=USER_ID, session_id=sid)
-    sessions[sid] = {"id": sid, "provider": provider, "model": model, "messages": [], "selectedOfferId": None, "busy": False, "lastError": None, "used": False, "task": None}
+    sessions[sid] = {"id": sid, "trip": Trip(ota_request, TRAVEL_POLICY), "provider": provider, "model": model, "messages": [], "selectedOfferId": None, "busy": False, "lastError": None, "used": False, "task": None}
     return {"id": sid, "provider": provider, "model": model}
+
+
+def session_view(s):
+    return {**{k: s[k] for k in ("id", "provider", "model", "messages", "busy", "lastError")}, **s["trip"].view()}
+
+
+def with_session(request, s, result):
+    if request.headers.get("prefer") == "return=representation":
+        result["session"] = session_view(s)
+    return result
 
 
 @app.get("/api/sessions/{sid}")
 async def get_session_endpoint(sid: str) -> dict[str, Any]:
-    s = get_session(sid)
-    st, data = await ota_request("GET", f"/api/bookings/sessions/{sid}")
-    if st >= 400:
-        raise ApiError(data.get("error") or f"Travel service returned HTTP {st}.", 502)
-    return {
-        "id": s["id"], "provider": s["provider"], "model": s["model"], "messages": s["messages"], "busy": s["busy"],
-        "offers": data.get("offers") or [], "pending": data.get("pending"), "booking": data.get("booking"),
-        "travelPolicy": data.get("travelPolicy") or TRAVEL_POLICY, "lastError": s["lastError"],
-    }
+    return session_view(get_session(sid))
 
 
 @app.post("/api/sessions/{sid}/messages")
@@ -307,11 +307,9 @@ async def post_message_endpoint(sid: str, request: Request) -> dict[str, Any]:
     text = body.get("text")
     if not isinstance(text, str) or not text.strip() or len(text) > 4000:
         raise ApiError("Enter a message of 1-4000 characters.")
-    if s["busy"]:
+    if s["busy"] or s.get("checkoutInProgress"):
         raise ApiError("Wait for the current response or stop it first.", 409)
-    st, data = await ota_request("GET", f"/api/bookings/sessions/{sid}")
-    if st >= 400:
-        raise ApiError(data.get("error") or f"Travel service returned HTTP {st}.", 502)
+    data = s["trip"].view()
     prompt, offer_id = text.strip(), body.get("offerId")
     if offer_id is not None:
         if not isinstance(offer_id, str) or not any(o.get("id") == offer_id for o in (data.get("offers") or [])):
@@ -323,54 +321,49 @@ async def post_message_endpoint(sid: str, request: Request) -> dict[str, Any]:
     restricted = isinstance(pending, dict) and pending.get("status") in {"completed", "submitting", "uncertain"}
     allowed = ["travel_order"] if restricted else ([t for t in ALL_TOOLS if t != "travel_search"] if s["selectedOfferId"] else ALL_TOOLS)
     await execute_turn(s, prompt, allowed)
-    return {"accepted": True, "completed": True}
+    return with_session(request, s, {"accepted": True, "completed": True})
+
+
+async def checkout(request, s, operation, *args):
+    s["checkoutInProgress"] = True
+    try:
+        return with_session(request, s, await operation(*args))
+    finally:
+        s["checkoutInProgress"] = False
 
 
 @app.post("/api/sessions/{sid}/approve")
 async def approve_endpoint(sid: str, request: Request) -> dict[str, Any]:
     s = get_session(sid)
     body = await parse_json(request, {"requestId", "injectSilentBug"})
-    if s["busy"]:
+    if s["busy"] or s.get("checkoutInProgress"):
         raise ApiError("Wait for the current response or stop it first.", 409)
     req_id, inject = body.get("requestId"), body.get("injectSilentBug")
-    if not isinstance(req_id, str) or not UUID_RE.match(req_id) or (inject is not None and not isinstance(inject, bool)):
+    if not isinstance(req_id, str) or not UUID_RE.fullmatch(req_id) or (inject is not None and not isinstance(inject, bool)):
         raise ApiError("Invalid approval parameters.")
-    st, data = await ota_request("POST", f"/api/bookings/sessions/{sid}/approve", {"requestId": req_id, "injectSilentBug": inject is True})
-    if st >= 400:
-        raise ApiError(data.get("error") or f"Approval failed (HTTP {st}).", st)
-    if data.get("awaitingManagerApproval") is True:
-        return {"accepted": True, "awaitingManagerApproval": True}
-    tpl = TRAVEL_POLICY["silentBugContinuationTemplate"] if inject is True else TRAVEL_POLICY["confirmContinuationTemplate"]
-    await execute_turn(s, tpl.replace("{{requestId}}", req_id), ["travel_book", "travel_order"])
-    return {"accepted": True, "awaitingManagerApproval": False, "completed": True}
+    return await checkout(request, s, s["trip"].approve, req_id, inject is True)
 
 
 @app.post("/api/sessions/{sid}/pay")
 async def pay_endpoint(sid: str, request: Request) -> dict[str, Any]:
     s = get_session(sid)
     req_id = (await parse_json(request, {"requestId"})).get("requestId")
-    if s["busy"]:
+    if s["busy"] or s.get("checkoutInProgress"):
         raise ApiError("Wait for the current agent action before paying.", 409)
-    if not isinstance(req_id, str) or not UUID_RE.match(req_id):
+    if not isinstance(req_id, str) or not UUID_RE.fullmatch(req_id):
         raise ApiError("A valid booking requestId is required.")
-    st, data = await ota_request("POST", f"/api/bookings/sessions/{sid}/pay", {"requestId": req_id})
-    if st >= 400:
-        raise ApiError(data.get("error") or f"Payment failed (HTTP {st}).", st)
-    return {"paid": True, "booking": data.get("booking")}
+    return await checkout(request, s, s["trip"].pay, req_id)
 
 
 @app.post("/api/sessions/{sid}/cancel-booking")
 async def cancel_endpoint(sid: str, request: Request) -> dict[str, Any]:
     s = get_session(sid)
     req_id = (await parse_json(request, {"requestId"})).get("requestId")
-    if s["busy"]:
+    if s["busy"] or s.get("checkoutInProgress"):
         raise ApiError("Stop the current agent turn before canceling the review.", 409)
-    if not isinstance(req_id, str) or not UUID_RE.match(req_id):
+    if not isinstance(req_id, str) or not UUID_RE.fullmatch(req_id):
         raise ApiError("A valid booking requestId is required.")
-    st, data = await ota_request("POST", f"/api/bookings/sessions/{sid}/cancel", {"requestId": req_id})
-    if st >= 400:
-        raise ApiError(data.get("error") or f"Cancel failed (HTTP {st}).", st)
-    return {"cancelled": True}
+    return with_session(request, s, s["trip"].cancel(req_id))
 
 
 @app.post("/api/sessions/{sid}/abort")

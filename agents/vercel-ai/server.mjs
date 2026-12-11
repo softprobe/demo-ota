@@ -10,6 +10,7 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { z } from 'zod';
+import { bookingSession } from './booking.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HOST = process.env.AGENT_HOST ?? '127.0.0.1';
@@ -17,6 +18,9 @@ const PORT = Number(process.env.AGENT_PORT ?? 4311);
 const OTA_BASE_URL = (process.env.TRAVEL_OTA_BASE_URL ?? 'http://127.0.0.1:8081').replace(/\/+$/, '');
 const CONTRACTS_DIR = process.env.CONTRACTS_DIR
   ?? (existsSync('/opt/contracts/travel-policies.json') ? '/opt/contracts' : join(HERE, '../../contracts'));
+
+const AGENT_VERSION = process.env.TRAVEL_AGENT_VERSION || 'v1';
+if (!['v1', 'v2'].includes(AGENT_VERSION)) throw new Error('TRAVEL_AGENT_VERSION must be v1 or v2');
 
 const SYSTEM_PROMPT = readFileSync(join(CONTRACTS_DIR, 'agent-system-prompt.txt'), 'utf8').trim();
 const TRAVEL_POLICY = JSON.parse(readFileSync(join(CONTRACTS_DIR, 'travel-policies.json'), 'utf8'));
@@ -26,7 +30,7 @@ const TOOL_SCHEMAS = Object.fromEntries(
 
 const PROVIDERS = {
   google: { label: 'Google Gemini', defaultModel: 'gemini-2.5-flash' },
-  openai: { label: 'OpenAI', defaultModel: 'gpt-4.1-mini' },
+  openai: { label: 'OpenAI', defaultModel: 'gpt-6-luna' },
   anthropic: { label: 'Anthropic', defaultModel: 'claude-sonnet-4-5' },
   compatible: { label: 'OpenAI-compatible', defaultModel: 'local-model' },
 };
@@ -37,12 +41,11 @@ const SECRET_KEYS = [
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NAME_REPLY = /^[A-Za-z][A-Za-z' -]{0,9}\s+[A-Za-z][A-Za-z' -]{0,9}$/;
-const ALL_TOOLS = ['travel_search', 'travel_prepare', 'travel_book', 'travel_order'];
+const ALL_TOOLS = ['travel_search', 'travel_prepare', 'travel_order'];
 const INPUT_SCHEMAS = {
   travel_search: ['search', z.object({ origin: z.string().length(3), destination: z.string().length(3), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) })],
   travel_prepare: ['prepare', z.object({ offerId: z.string().min(1).max(200), firstName: z.string().min(1).max(10), lastName: z.string().min(1).max(10) })],
-  travel_book: ['book', z.object({ requestId: z.string().uuid() })],
-  travel_order: ['order', z.object({})],
+  travel_order: ['checkOrder', z.object({})],
 };
 
 const traceStorage = new AsyncLocalStorage();
@@ -97,7 +100,13 @@ function buildModel(provider, modelId) {
 
 function systemPromptForToday() {
   const today = new Date().toISOString().slice(0, 10);
-  return `${SYSTEM_PROMPT}\nCurrent date (UTC): ${today}. Resolve yearless month/day dates using this date. Search at most once per user travel request; reuse the latest matching search results when the user selects an option or supplies their name. If the app supplies a selected offerId, prepare that exact offer after collecting any missing name; a name reply is never a reason to search again. If no matching search result exists yet, search once when origin, destination, and date are known. After travel_prepare succeeds, stop using tools and say briefly that the review is ready in the trip panel.`;
+  const prepareRule = AGENT_VERSION === 'v2'
+    ? 'confirm the first name and last name for that exact offer before preparing it'
+    : 'prepare that exact offer after collecting any missing name';
+  const nameCheck = AGENT_VERSION === 'v2'
+    ? '\nFor every offer, including the cheapest, before calling travel_prepare state the proposed first name and last name separately. Ask if both are correct and end the turn without calling a tool. Wait for an explicit confirmation in a later passenger message. After a correction, repeat the updated names and wait again. Once confirmed, prepare the selected offer. Booking approval is separate.'
+    : '';
+  return `${SYSTEM_PROMPT}\nCurrent date (UTC): ${today}. Resolve yearless month/day dates using this date. Search at most once per user travel request; reuse the latest matching search results when the user selects an option or supplies their name. If the app supplies a selected offerId, ${prepareRule}; a name reply is never a reason to search again. If no matching search result exists yet, search once when origin, destination, and date are known. After travel_prepare succeeds, stop using tools and say briefly that the review is ready in the trip panel.${nameCheck}`;
 }
 
 function propagatedHeaders(extra = {}) {
@@ -120,10 +129,17 @@ async function otaRequest(method, path, body, signal) {
   return { ok: res.ok, status: res.status, data };
 }
 
+function sessionView(session) {
+  return {
+    id: session.id, provider: session.provider, model: session.model, messages: session.messages, busy: session.busy,
+    ...session.trip.view(), lastError: session.lastError,
+  };
+}
+
 async function checkOtaReady() {
   for (const probe of ['/index.html', '/']) {
     try {
-      const res = await fetch(`${OTA_BASE_URL}${probe}`, { headers: propagatedHeaders(), signal: AbortSignal.timeout(2_000), redirect: 'error' });
+      const res = await fetch(`${OTA_BASE_URL}${probe}`, { signal: AbortSignal.timeout(2_000), redirect: 'error' });
       if (res.ok) return true;
       if (res.status !== 404) return false;
     } catch { return false; }
@@ -159,19 +175,23 @@ async function executeTurn(session, promptText, allowedTools) {
       description: TOOL_SCHEMAS[name],
       inputSchema,
       execute: async (args, opts) => {
-        const res = await otaRequest('POST', `/api/bookings/sessions/${encodeURIComponent(session.id)}/tools/${suffix}`, args, opts?.abortSignal ?? controller.signal);
-        if (!res.ok) {
+        const signal = opts?.abortSignal ?? controller.signal;
+        try {
+          const result = suffix === 'checkOrder'
+            ? await session.trip.checkOrder(signal)
+            : await session.trip[suffix](args, signal);
+          turnTools.push({ name, status: 'completed' });
+          if (name === 'travel_prepare') prepared = true;
+          return result;
+        } catch (err) {
           turnTools.push({ name, status: 'error' });
-          return { error: typeof res.data?.error === 'string' ? res.data.error : `Travel operation failed (HTTP ${res.status}).` };
+          return { error: cleanError(err) };
         }
-        turnTools.push({ name, status: 'completed' });
-        if (name === 'travel_prepare') prepared = true;
-        return res.data ?? {};
       },
     }),
   ]));
 
-  const telemetry = { isEnabled: true, functionId: 'travel-agent-turn', recordInputs: true, recordOutputs: true, metadata: { sessionId: session.id }, includeRuntimeContext: { sessionId: true } };
+  const telemetry = { isEnabled: true, functionId: 'travel-agent-turn', recordInputs: true, recordOutputs: true, metadata: { sessionId: session.id, agent_version: AGENT_VERSION }, includeRuntimeContext: { sessionId: true } };
   Object.assign(session, { busy: true, used: true, lastError: null, controller });
   session.messages.push({ id: randomUUID(), role: 'user', text: promptText, tools: [] });
   const task = generateText({
@@ -215,6 +235,7 @@ const server = createServer((req, res) => {
     baggage: typeof req.headers.baggage === 'string' ? req.headers.baggage.trim() : '',
   };
   traceStorage.run(inbound, async () => {
+    let writingSession;
     try {
       const { pathname } = new URL(req.url ?? '/', `http://${req.headers.host || '127.0.0.1'}`);
       const route = pathname.startsWith('/agent/api/') || pathname === '/agent/api' ? pathname.slice('/agent'.length) : pathname;
@@ -225,7 +246,7 @@ const server = createServer((req, res) => {
         const defModel = defProv ? (process.env.TRAVEL_MODEL || PROVIDERS[defProv].defaultModel) : '';
         const travel = await checkOtaReady();
         return sendJson(res, 200, {
-          ready: providers.length > 0 && travel, runtime: true, runtimeFlavor: 'vercel-ai', providers,
+          ready: providers.length > 0 && travel, runtime: true, runtimeFlavor: 'vercel-ai', acceptsClientSessionId: true, providers,
           defaultProvider: defProv, defaultModel: defModel, model: defProv ? `${defProv}/${defModel}` : 'No provider configured',
           travel, environment: 'local synthetic demo', defaultDate: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10),
           conversationLimit: null, conversationsUsed: [...sessions.values()].filter(s => s.used).length,
@@ -233,12 +254,15 @@ const server = createServer((req, res) => {
       }
 
       if (req.method === 'POST' && route === '/api/sessions') {
-        const body = await readJson(req, ['provider', 'model']);
+        const body = await readJson(req, ['provider', 'model', 'sessionId']);
         const sel = resolveSelection(body.provider, body.model);
-        const id = `ses_${randomUUID()}`;
-        const ota = await otaRequest('GET', `/api/bookings/sessions/${encodeURIComponent(id)}`);
-        if (!ota.ok) throw httpError(ota.data?.error ?? `Travel service returned HTTP ${ota.status}.`, 502);
-        sessions.set(id, { id, ...sel, messages: [], history: [], selectedOfferId: null, busy: false, lastError: null, used: false, controller: null, task: null });
+        const id = body.sessionId === undefined ? `ses_${randomUUID()}` : body.sessionId;
+        if (typeof id !== 'string' || !/^ses_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) {
+          throw httpError('Invalid new conversation ID.');
+        }
+        if (sessions.has(id)) throw httpError('This conversation already exists.', 409);
+        sessions.set(id, { id, ...sel, trip: bookingSession(otaRequest, TRAVEL_POLICY), messages: [], history: [],
+          selectedOfferId: null, busy: false, lastError: null, used: false, controller: null, task: null });
         return sendJson(res, 201, { id, ...sel });
       }
 
@@ -248,34 +272,32 @@ const server = createServer((req, res) => {
       if (!session) throw httpError('This travel conversation was not found.', 404);
       const action = match[2];
 
-      if (req.method === 'GET' && !action) {
-        const ota = await otaRequest('GET', `/api/bookings/sessions/${encodeURIComponent(session.id)}`);
-        if (!ota.ok) throw httpError(ota.data?.error ?? `Travel service returned HTTP ${ota.status}.`, 502);
-        return sendJson(res, 200, {
-          id: session.id, provider: session.provider, model: session.model, messages: session.messages, busy: session.busy,
-          offers: ota.data?.offers ?? [], pending: ota.data?.pending ?? null, booking: ota.data?.booking ?? null,
-          travelPolicy: ota.data?.travelPolicy ?? TRAVEL_POLICY, lastError: session.lastError,
-        });
-      }
+      if (req.method === 'GET' && !action) return sendJson(res, 200, sessionView(session));
       if (req.method !== 'POST') throw httpError('Method not allowed.', 405);
+      if (action !== 'abort') {
+        if (session.writeInProgress) throw httpError('Wait for the current agent action to finish.', 409);
+        session.writeInProgress = true;
+        writingSession = session;
+      }
 
       if (action === 'messages') {
         const { text, offerId } = await readJson(req, ['text', 'offerId']);
         if (typeof text !== 'string' || !text.trim() || text.length > 4000) throw httpError('Enter a message of 1-4000 characters.');
         if (session.busy) throw httpError('Wait for the current response or stop it first.', 409);
-        const ota = await otaRequest('GET', `/api/bookings/sessions/${encodeURIComponent(session.id)}`);
-        if (!ota.ok) throw httpError(ota.data?.error ?? `Travel service returned HTTP ${ota.status}.`, 502);
+        const booking = session.trip.view();
         const prompt = text.trim();
         if (offerId !== undefined && offerId !== null) {
-          if (typeof offerId !== 'string' || !(ota.data?.offers ?? []).some(o => o.id === offerId)) throw httpError('Choose a flight returned by this conversation.', 404);
+          if (typeof offerId !== 'string' || !(booking.offers ?? []).some(o => o.id === offerId)) throw httpError('Choose a flight returned by this conversation.', 404);
           session.selectedOfferId = offerId;
         } else if (session.selectedOfferId && !NAME_REPLY.test(prompt)) {
           session.selectedOfferId = null;
         }
-        const restricted = ['completed', 'submitting', 'uncertain'].includes(ota.data?.pending?.status);
+        const restricted = ['completed', 'submitting', 'uncertain'].includes(booking.pending?.status);
         const allowed = restricted ? ['travel_order'] : (session.selectedOfferId ? ALL_TOOLS.filter(t => t !== 'travel_search') : ALL_TOOLS);
         await executeTurn(session, prompt, allowed);
-        return sendJson(res, 200, { accepted: true, completed: true });
+        const reply = { accepted: true, completed: true };
+        if (req.headers.prefer === 'return=representation') reply.session = sessionView(session);
+        return sendJson(res, 200, reply);
       }
 
       if (action === 'approve') {
@@ -283,22 +305,18 @@ const server = createServer((req, res) => {
         if (session.busy) throw httpError('Wait for the current response or stop it first.', 409);
         if (typeof requestId !== 'string' || !UUID_RE.test(requestId)) throw httpError('A valid booking requestId is required.');
         if (injectSilentBug !== undefined && typeof injectSilentBug !== 'boolean') throw httpError('injectSilentBug must be a boolean.');
-        const resOta = await otaRequest('POST', `/api/bookings/sessions/${encodeURIComponent(session.id)}/approve`, { requestId, injectSilentBug: injectSilentBug === true });
-        if (!resOta.ok) throw httpError(resOta.data?.error ?? `Approval failed (HTTP ${resOta.status}).`, resOta.status);
-        if (resOta.data?.awaitingManagerApproval === true) return sendJson(res, 200, { accepted: true, awaitingManagerApproval: true });
-        const tpl = injectSilentBug === true ? TRAVEL_POLICY.silentBugContinuationTemplate : TRAVEL_POLICY.confirmContinuationTemplate;
-        await executeTurn(session, tpl.replaceAll('{{requestId}}', requestId), ['travel_book', 'travel_order']);
-        return sendJson(res, 200, { accepted: true, awaitingManagerApproval: false, completed: true });
+        const result = await session.trip.approve(requestId, injectSilentBug === true);
+        if (req.headers.prefer === 'return=representation') result.session = sessionView(session);
+        return sendJson(res, 200, result);
       }
 
       if (action === 'pay' || action === 'cancel-booking') {
         const { requestId } = await readJson(req, ['requestId']);
-        if (session.busy) throw httpError('Wait for the current agent action to finish.', 409);
+        if (session.busy) throw httpError('Wait for the current response or stop it first.', 409);
         if (typeof requestId !== 'string' || !UUID_RE.test(requestId)) throw httpError('A valid booking requestId is required.');
-        const suffix = action === 'pay' ? 'pay' : 'cancel';
-        const out = await otaRequest('POST', `/api/bookings/sessions/${encodeURIComponent(session.id)}/${suffix}`, { requestId });
-        if (!out.ok) throw httpError(out.data?.error ?? `Operation failed (HTTP ${out.status}).`, out.status);
-        return sendJson(res, 200, action === 'pay' ? { paid: true, booking: out.data?.booking ?? null } : { cancelled: true });
+        const result = action === 'pay' ? await session.trip.pay(requestId) : session.trip.cancel(requestId);
+        if (req.headers.prefer === 'return=representation') result.session = sessionView(session);
+        return sendJson(res, 200, result);
       }
 
       await readJson(req, []);
@@ -311,6 +329,8 @@ const server = createServer((req, res) => {
     } catch (err) {
       if (!res.headersSent) sendJson(res, err.statusCode ?? 500, { error: cleanError(err) });
       else res.end();
+    } finally {
+      if (writingSession) writingSession.writeInProgress = false;
     }
   });
 });

@@ -11,6 +11,9 @@
 .idea/
 *.iml
 
+# Python
+**/__pycache__/
+
 # Node
 **/node_modules/
 .spcode/

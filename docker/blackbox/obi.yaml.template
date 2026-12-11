@@ -59,7 +59,6 @@ extensions:
                   match:
                     url_path_patterns:
                       - /api/flights/*
-                      - /api/bookings/*
                       - /v1/payments/*
                       - /v1/notifications/*
                       - /ndc/v21.3/*
@@ -72,6 +71,7 @@ extensions:
       runtimes:
         java:
           enabled: true
+          attach_timeout: 90s
       engine:
         propagation:
           context_propagation: headers
