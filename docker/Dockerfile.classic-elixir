@@ -1,0 +1,24 @@
+FROM golang:1.23-bookworm AS sandbox-build
+WORKDIR /src/ota-sandbox
+COPY services/ota-sandbox ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ota-sandbox .
+
+FROM docker.io/library/elixir:1.19-otp-28-slim@sha256:f6154f53926ec313d54c18b70cf66ab80af912e7b56658b42cfeffacb3e914c8
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl nginx \
+    && rm -rf /var/lib/apt/lists/*
+ENV MIX_ENV=prod
+WORKDIR /opt/travel-ota
+COPY services/travel-ota-elixir/mix.exs services/travel-ota-elixir/mix.lock ./
+RUN mix local.hex --force && mix local.rebar --force && mix deps.get --only prod
+COPY services/travel-ota-elixir/lib ./lib
+RUN mix compile
+COPY --chmod=0755 services/travel-ota-elixir/run /usr/local/bin/travel-ota
+COPY --from=sandbox-build /out/ota-sandbox /usr/local/bin/ota-sandbox
+COPY apps/ota-web /opt/ota-web
+COPY docker/nginx.conf.template /etc/nginx/nginx.conf.template
+COPY --chmod=0755 docker/entrypoint.sh /entrypoint.sh
+RUN mkdir -p /opt/chat-web
+
+EXPOSE 8080
+ENTRYPOINT ["/entrypoint.sh"]

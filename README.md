@@ -37,7 +37,7 @@ Pre-instrumented `-blackbox` images add `@softprobe/web-record`, agent telemetry
 
 ## Alternative REST backends
 
-Build the classic site with the Go, C++, Rust, Ruby, ASP.NET Core, PHP, or Kotlin/JVM backend and the existing payment and notification sandbox. Select the corresponding `classic-go`, `classic-cpp`, `classic-rust`, `classic-ruby`, `classic-dotnet`, `classic-php`, or `classic-kotlin` Dockerfile.
+Build the classic site with the Go, C++, Rust, Ruby, ASP.NET Core, PHP, Kotlin/JVM, or Elixir backend and the existing payment and notification sandbox. Select the corresponding `classic-go`, `classic-cpp`, `classic-rust`, `classic-ruby`, `classic-dotnet`, `classic-php`, `classic-kotlin`, or `classic-elixir` Dockerfile.
 
 ```sh
 docker build -f docker/Dockerfile.classic-go -t demo-ota:classic-go .
@@ -45,7 +45,7 @@ node tests/rest-backend/conformance.mjs demo-ota:classic-go
 docker run --rm -p 127.0.0.1:8080:8080 demo-ota:classic-go
 ```
 
-Open `http://127.0.0.1:8080/` to search, book, look up the order, and pay and issue. The replacement backends use the same airline and sandbox APIs. The Go, C++, Rust, Ruby, ASP.NET Core and PHP backends keep booking contact metadata in memory for the demo run. The airline remains the source of truth for order lookup and payment state.
+Open `http://127.0.0.1:8080/` to search, book, look up the order, and pay and issue. The replacement backends use the same airline and sandbox APIs. The Go, C++, Rust, Ruby, ASP.NET Core, PHP, and Elixir backends keep booking contact metadata in memory for the demo run. The airline remains the source of truth for order lookup and payment state.
 
 The Kotlin/JVM variant implements the HTTP handlers in Kotlin and uses the existing Spring Boot business service and PostgreSQL database. Like the Java variant, it serves the separate refund, change, and baggage flows. Build and check it with the same REST conformance command:
 

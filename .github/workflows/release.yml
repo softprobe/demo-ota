@@ -68,6 +68,7 @@ jobs:
           - classic-dotnet
           - classic-php
           - classic-kotlin
+          - classic-elixir
           - vercel-ai
           - langgraph-js
           - langgraph-py
