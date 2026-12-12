@@ -1,0 +1,25 @@
+FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:aff8e56307cc2389d1b07d60a2d9512402361d445be6e24630e1edf89ae50bcd AS dotnet-build
+WORKDIR /src/travel-ota
+COPY services/travel-ota-dotnet ./
+RUN dotnet publish TravelOta.csproj -c Release -o /out/travel-ota
+
+FROM golang:1.23-bookworm AS sandbox-build
+WORKDIR /src/ota-sandbox
+COPY services/ota-sandbox ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ota-sandbox .
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:e4f02c02f087efd118ac2d279306df7ef2c686945dd9e42e53a5666564830cd7
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl nginx \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=dotnet-build /out/travel-ota /opt/travel-ota
+COPY --from=sandbox-build /out/ota-sandbox /usr/local/bin/ota-sandbox
+COPY services/travel-ota-dotnet/run /usr/local/bin/travel-ota
+COPY apps/ota-web /opt/ota-web
+COPY docker/nginx.conf.template /etc/nginx/nginx.conf.template
+COPY docker/entrypoint.sh /entrypoint.sh
+RUN mkdir -p /opt/chat-web && chmod +x /entrypoint.sh
+
+EXPOSE 8080
+ENTRYPOINT ["/entrypoint.sh"]
