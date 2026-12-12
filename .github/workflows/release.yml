@@ -67,6 +67,7 @@ jobs:
           - classic-ruby
           - classic-dotnet
           - classic-php
+          - classic-kotlin
           - vercel-ai
           - langgraph-js
           - langgraph-py

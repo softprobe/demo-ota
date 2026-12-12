@@ -75,7 +75,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        flavor: [classic-go, classic-cpp, classic-rust, classic-ruby, classic-dotnet, classic-php]
+        flavor: [classic-go, classic-cpp, classic-rust, classic-ruby, classic-dotnet, classic-php, classic-kotlin]
     steps:
       - name: Checkout
         uses: actions/checkout@v5

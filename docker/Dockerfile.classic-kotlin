@@ -1,0 +1,9 @@
+FROM maven:3.9-eclipse-temurin-21 AS ota-build
+WORKDIR /workspace
+COPY pom.xml ./pom.xml
+COPY services/travel-ota/pom.xml ./services/travel-ota/pom.xml
+COPY services/travel-ota/src ./services/travel-ota/src
+RUN mvn -B -DskipTests -Pkotlin-rest -pl services/travel-ota -am package
+
+FROM docker.io/softprobe/demo-ota:v3.0.0-classic@sha256:46733240167ae65a1acde987367bbff0628876f378c127da1cbaa626783a6e4b
+COPY --from=ota-build /workspace/services/travel-ota/target/travel-ota-1.0-SNAPSHOT.jar /app.jar

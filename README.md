@@ -37,7 +37,7 @@ Pre-instrumented `-blackbox` images add `@softprobe/web-record`, agent telemetry
 
 ## Alternative REST backends
 
-Build the classic site with the Go, C++, Rust, Ruby, ASP.NET Core, or PHP backend and the existing payment and notification sandbox. Select the corresponding `classic-go`, `classic-cpp`, `classic-rust`, `classic-ruby`, `classic-dotnet`, or `classic-php` Dockerfile.
+Build the classic site with the Go, C++, Rust, Ruby, ASP.NET Core, PHP, or Kotlin/JVM backend and the existing payment and notification sandbox. Select the corresponding `classic-go`, `classic-cpp`, `classic-rust`, `classic-ruby`, `classic-dotnet`, `classic-php`, or `classic-kotlin` Dockerfile.
 
 ```sh
 docker build -f docker/Dockerfile.classic-go -t demo-ota:classic-go .
@@ -45,9 +45,14 @@ node tests/rest-backend/conformance.mjs demo-ota:classic-go
 docker run --rm -p 127.0.0.1:8080:8080 demo-ota:classic-go
 ```
 
-Open `http://127.0.0.1:8080/` to search, book, look up the order, and pay and issue. The backend calls the same airline and sandbox APIs as Java and keeps booking contact metadata in process memory for the demo run. The airline remains the source of truth for order lookup and payment state. The Java flavors serve the separate refund, change, and baggage flows.
+Open `http://127.0.0.1:8080/` to search, book, look up the order, and pay and issue. The replacement backends use the same airline and sandbox APIs. The Go, C++, Rust, Ruby, ASP.NET Core and PHP backends keep booking contact metadata in memory for the demo run. The airline remains the source of truth for order lookup and payment state.
 
-For the ASP.NET Core variant, set the Dockerfile to `docker/Dockerfile.classic-dotnet` and pass its image name to the same conformance command.
+The Kotlin/JVM variant implements the HTTP handlers in Kotlin and uses the existing Spring Boot business service and PostgreSQL database. Like the Java variant, it serves the separate refund, change, and baggage flows. Build and check it with the same REST conformance command:
+
+```sh
+docker build -f docker/Dockerfile.classic-kotlin -t demo-ota:classic-kotlin .
+node tests/rest-backend/conformance.mjs demo-ota:classic-kotlin
+```
 
 To use an existing demo agent with a replacement backend, start its documented runtime with `TRAVEL_OTA_BASE_URL` pointing to the image's reachable HTTP address. That runtime owns the model configuration, conversation state, and approval flow.
 
