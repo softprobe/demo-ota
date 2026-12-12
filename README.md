@@ -72,6 +72,8 @@ docker run --rm --privileged -p 8080:8080 \
 
 Open `http://127.0.0.1:8080/` for the traditional travel site or `http://127.0.0.1:8080/agent` for the AI travel agent. On macOS or non-privileged containers without Linux eBPF tracefs, `-blackbox` images fall back automatically to the OpenTelemetry Java agent on `travel-ota`.
 
+The AI Blackbox images trace approval and payment on `travel-agent`, including the review request ID, action outcome, and booking status where available. The spans connect the browser request to the Java backend calls, including order verification.
+
 Model provider variables supported across `vercel-ai`, `langgraph-py`, and `google-adk-py`:
 
 - `GOOGLE_GENERATIVE_AI_API_KEY` for Google Gemini

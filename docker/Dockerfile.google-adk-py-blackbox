@@ -12,7 +12,9 @@ COPY docker/blackbox/sitecustomize.py /opt/softprobe/python/sitecustomize.py
 COPY docker/blackbox/obi.yaml.template /opt/softprobe/obi.yaml.template
 COPY docker/blackbox/10-blackbox.sh /etc/demo-ota/init.d/10-blackbox.sh
 COPY docker/blackbox/20-obi-post-start.sh /etc/demo-ota/post-start.d/20-obi-post-start.sh
-RUN /opt/venv/bin/pip install --no-cache-dir "softprobe==0.1.2" "opentelemetry-instrumentation-httpx>=0.51b0" \
+RUN /opt/venv/bin/pip install --no-cache-dir -r /opt/agent/requirements.txt \
+       "softprobe==0.1.2" "opentelemetry-instrumentation-httpx>=0.51b0" \
+    && /opt/venv/bin/pip check \
     && mkdir -p /opt/softprobe/java /tmp/obi-dl \
     && ARCH="$(dpkg --print-architecture)" \
     && case "${ARCH}" in amd64) OBI_ARCH=amd64 ;; arm64) OBI_ARCH=arm64 ;; *) echo "Unsupported arch: ${ARCH}" >&2; exit 1 ;; esac \

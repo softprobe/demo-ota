@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import site
+from inspect import signature
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +15,56 @@ if _EXTRA_SITE.is_dir():
     site.addsitedir(str(_EXTRA_SITE))
 
 _BOOTSTRAPPED = False
-_SESSION_PATH_RE = re.compile(r"/sessions/(ses_[A-Za-z0-9_-]+)")
+_SESSION_PATH_RE = re.compile(
+    r"/(?:agent/)?api/sessions(?:/(ses_[A-Za-z0-9_-]+)/(messages|approve|pay|cancel-booking|abort))?"
+)
+_REQUEST_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+
+
+def _capture_chunk(buffer: bytearray | None, chunk: bytes, limit: int) -> bytearray | None:
+    if buffer is not None and len(buffer) + len(chunk) <= limit:
+        buffer.extend(chunk)
+        return buffer
+    return None
+
+
+def _json_object(buffer: bytearray | None) -> dict[str, Any]:
+    if not buffer:
+        return {}
+    try:
+        value = json.loads(buffer)
+    except (ValueError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _capture_action_payloads(
+    span: Any, request: bytearray | None, response: bytearray | None
+) -> None:
+    body = _json_object(request)
+    request_id = body.get("requestId")
+    if isinstance(request_id, str) and _REQUEST_ID_RE.fullmatch(request_id):
+        inputs = {"requestId": request_id}
+        if isinstance(body.get("injectSilentBug"), bool):
+            inputs["injectSilentBug"] = body["injectSilentBug"]
+        span.set_attribute("http.request.body", json.dumps(inputs))
+
+    reply = _json_object(response)
+    outputs = {
+        key: reply[key] for key in ("accepted", "awaitingManagerApproval", "completed", "paid")
+        if isinstance(reply.get(key), bool)
+    }
+    session = reply.get("session")
+    booking = reply.get("booking")
+    if not isinstance(booking, dict) and isinstance(session, dict):
+        booking = session.get("booking")
+    if isinstance(booking, dict):
+        outputs["booking"] = {
+            key: booking[key] for key in ("bookingId", "confirmationNumber", "status", "paymentStatus", "verified")
+            if key in booking
+        }
+    if outputs:
+        span.set_attribute("http.response.body", json.dumps(outputs))
 
 
 def _bootstrap() -> None:
@@ -153,17 +204,24 @@ def _bootstrap() -> None:
 
     try:
         import fastapi
+        from starlette.datastructures import Headers
 
         orig_init = fastapi.FastAPI.__init__
+        has_native_telemetry = "telemetry" in signature(orig_init).parameters
+        app_tracer = provider.get_tracer("softprobe.asgi", "0.1.2")
 
-        def _patched_fastapi_init(self: Any, *args: Any, **kwargs: Any) -> None:
-            orig_init(self, *args, **kwargs)
-            app_tracer = provider.get_tracer("softprobe.asgi", "0.1.2")
+        class _AgentTelemetryMiddleware:
+            def __init__(self, app: Any) -> None:
+                self.app = app
 
-            @self.middleware("http")
-            async def _softprobe_w3c_middleware(request: Any, call_next: Any) -> Any:
-                headers = dict(request.headers)
-                extracted = otel_propagate.extract(headers)
+            async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+                if scope["type"] != "http" or scope["method"] != "POST":
+                    return await self.app(scope, receive, send)
+                path = scope["path"]
+                match = _SESSION_PATH_RE.fullmatch(path)
+                if not match:
+                    return await self.app(scope, receive, send)
+                extracted = otel_propagate.extract(Headers(scope=scope))
                 sid = None
                 for bkey in ("session.id", "sp.session.id"):
                     raw = otel_baggage.get_baggage(bkey, context=extracted)
@@ -172,9 +230,7 @@ def _bootstrap() -> None:
                     if sid:
                         break
                 if sid is None:
-                    match = _SESSION_PATH_RE.search(request.url.path)
-                    if match:
-                        sid = match.group(1)
+                    sid = match.group(1)
                 if sid:
                     extracted = otel_baggage.set_baggage("session.id", sid, context=extracted)
                     extracted = otel_baggage.set_baggage("sp.session.id", sid, context=extracted)
@@ -182,21 +238,45 @@ def _bootstrap() -> None:
                 token = otel_context.attach(extracted)
                 try:
                     with propagate_attributes(session_id=sid):
-                        span_name = f"{request.method} {request.url.path}"
+                        action = match.group(2)
+                        route = f"/api/sessions/:sessionId/{action}" if action else "/api/sessions"
+                        capture_action = action in ("approve", "pay")
                         with app_tracer.start_as_current_span(
-                            span_name,
+                            f"POST {route}",
                             kind=otel_trace.SpanKind.SERVER,
                             attributes={
-                                "http.request.method": request.method,
-                                "url.path": request.url.path,
+                                "http.request.method": "POST",
+                                "http.route": route,
+                                "url.path": path,
                                 **({"session.id": sid, "sp.session.id": sid} if sid else {}),
                             },
                         ) as server_span:
-                            response = await call_next(request)
-                            server_span.set_attribute(
-                                "http.response.status_code", response.status_code
-                            )
-                            return response
+                            request_body = bytearray() if capture_action else None
+                            response_body = bytearray() if capture_action else None
+
+                            async def capture_receive() -> Any:
+                                nonlocal request_body
+                                message = await receive()
+                                if message["type"] == "http.request":
+                                    request_body = _capture_chunk(request_body, message.get("body", b""), 16 * 1024)
+                                return message
+
+                            async def capture_send(message: Any) -> None:
+                                nonlocal response_body
+                                if message["type"] == "http.response.start":
+                                    status = message["status"]
+                                    server_span.set_attribute("http.response.status_code", status)
+                                    if status >= 400:
+                                        response_body = None
+                                    if status >= 500:
+                                        server_span.set_status(otel_trace.StatusCode.ERROR)
+                                elif message["type"] == "http.response.body":
+                                    response_body = _capture_chunk(response_body, message.get("body", b""), 256 * 1024)
+                                await send(message)
+
+                            await self.app(scope, capture_receive if capture_action else receive, capture_send)
+                            if capture_action:
+                                _capture_action_payloads(server_span, request_body, response_body)
                 finally:
                     otel_context.detach(token)
                     if handler is not None:
@@ -208,6 +288,13 @@ def _bootstrap() -> None:
                         provider.force_flush(timeout_millis=2000)
                     except Exception:
                         pass
+
+        def _patched_fastapi_init(self: Any, *args: Any, **kwargs: Any) -> None:
+            if has_native_telemetry:
+                # The scoped middleware owns these server spans and their body policy.
+                kwargs["telemetry"] = {**(kwargs.get("telemetry") or {}), "tracing": False}
+            orig_init(self, *args, **kwargs)
+            self.add_middleware(_AgentTelemetryMiddleware)
 
         fastapi.FastAPI.__init__ = _patched_fastapi_init  # type: ignore[method-assign]
     except Exception:
