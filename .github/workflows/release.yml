@@ -24,6 +24,7 @@ jobs:
         flavor:
           - java
           - classic
+          - classic-go
           - vercel-ai
           - langgraph-py
           - google-adk-py
