@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+
+cd /opt/travel-ota
+exec mix run --no-compile --no-halt

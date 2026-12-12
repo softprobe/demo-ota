@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+
+cd /opt/travel-ota
+exec bundle exec rackup --server webrick --host 127.0.0.1 --port "${SERVER_PORT:-8081}"

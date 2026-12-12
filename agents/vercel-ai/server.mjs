@@ -50,6 +50,8 @@ const INPUT_SCHEMAS = {
 
 const traceStorage = new AsyncLocalStorage();
 const sessions = new Map();
+let runtimeFlavor;
+let runTurn;
 const httpError = (msg, statusCode = 400) => Object.assign(new Error(msg), { statusCode });
 const googleKey = () => process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GEMINI_API_KEY || process.env.GEMINI_KEY || '';
 
@@ -191,21 +193,16 @@ async function executeTurn(session, promptText, allowedTools) {
     }),
   ]));
 
-  const telemetry = { isEnabled: true, functionId: 'travel-agent-turn', recordInputs: true, recordOutputs: true, metadata: { sessionId: session.id, agent_version: AGENT_VERSION }, includeRuntimeContext: { sessionId: true } };
   Object.assign(session, { busy: true, used: true, lastError: null, controller });
   session.messages.push({ id: randomUUID(), role: 'user', text: promptText, tools: [] });
-  const task = generateText({
-    model: buildModel(session.provider, session.model),
-    system: systemPromptForToday(),
+  const task = runTurn({
+    session,
     messages: [...session.history, { role: 'user', content: promptText }],
+    system: systemPromptForToday(),
     tools,
-    activeTools: allowedTools,
-    stopWhen: [stepCountIs(10), () => prepared],
-    maxOutputTokens: 1024,
-    abortSignal: controller.signal,
-    telemetry,
-    experimental_telemetry: telemetry,
-    runtimeContext: { sessionId: session.id },
+    allowedTools,
+    prepared: () => prepared,
+    signal: controller.signal,
   });
   session.task = task;
 
@@ -221,6 +218,23 @@ async function executeTurn(session, promptText, allowedTools) {
   } finally {
     Object.assign(session, { busy: false, controller: null, task: null });
   }
+}
+
+function runVercelTurn({ session, messages, system, tools, allowedTools, prepared, signal }) {
+  const telemetry = { isEnabled: true, functionId: 'travel-agent-turn', recordInputs: true, recordOutputs: true, metadata: { sessionId: session.id, agent_version: AGENT_VERSION }, includeRuntimeContext: { sessionId: true } };
+  return generateText({
+    model: buildModel(session.provider, session.model),
+    system,
+    messages,
+    tools,
+    activeTools: allowedTools,
+    stopWhen: [stepCountIs(10), prepared],
+    maxOutputTokens: 1024,
+    abortSignal: signal,
+    telemetry,
+    experimental_telemetry: telemetry,
+    runtimeContext: { sessionId: session.id },
+  });
 }
 
 const sendJson = (res, status, data) => {
@@ -246,7 +260,7 @@ const server = createServer((req, res) => {
         const defModel = defProv ? (process.env.TRAVEL_MODEL || PROVIDERS[defProv].defaultModel) : '';
         const travel = await checkOtaReady();
         return sendJson(res, 200, {
-          ready: providers.length > 0 && travel, runtime: true, runtimeFlavor: 'vercel-ai', acceptsClientSessionId: true, providers,
+          ready: providers.length > 0 && travel, runtime: true, runtimeFlavor, acceptsClientSessionId: true, providers,
           defaultProvider: defProv, defaultModel: defModel, model: defProv ? `${defProv}/${defModel}` : 'No provider configured',
           travel, environment: 'local synthetic demo', defaultDate: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10),
           conversationLimit: null, conversationsUsed: [...sessions.values()].filter(s => s.used).length,
@@ -335,4 +349,10 @@ const server = createServer((req, res) => {
   });
 });
 
-server.listen(PORT, HOST, () => console.log(`vercel-ai agent listening on http://${HOST}:${server.address().port}`));
+export function startTravelAgent(flavor = 'vercel-ai', generateTurn = runVercelTurn) {
+  runtimeFlavor = flavor;
+  runTurn = generateTurn;
+  server.listen(PORT, HOST, () => console.log(`${runtimeFlavor} agent listening on http://${HOST}:${server.address().port}`));
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) startTravelAgent();

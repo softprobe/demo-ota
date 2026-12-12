@@ -24,8 +24,9 @@ if [[ -d /etc/demo-ota/init.d ]]; then
   done
 fi
 
+backend="/usr/local/bin/travel-ota"
 pg_started=0
-if [[ -z "${SPRING_DATASOURCE_URL:-}" ]]; then
+if [[ ! -x "${backend}" && -z "${SPRING_DATASOURCE_URL:-}" ]]; then
   PG_BIN="$(echo /usr/lib/postgresql/*/bin | awk '{print $1}')"
   PG_DATA="/tmp/pgdata"
   rm -rf "${PG_DATA}"
@@ -51,7 +52,11 @@ for _ in $(seq 1 50); do
   sleep 0.1
 done
 
-java ${JAVA_OPTS:-} ${APP_JAVA_OPTS:-} -jar /app.jar --server.port="${SERVER_PORT}" &
+if [[ -x "${backend}" ]]; then
+  "${backend}" &
+else
+  java ${JAVA_OPTS:-} ${APP_JAVA_OPTS:-} -jar /app.jar --server.port="${SERVER_PORT}" &
+fi
 ota_pid=$!
 
 for _ in $(seq 1 180); do

@@ -38,6 +38,10 @@ jobs:
         working-directory: services/ota-sandbox
         run: go test -v ./...
 
+      - name: Test Go travel REST backend
+        working-directory: services/travel-ota-go
+        run: go test -race -v ./...
+
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -57,5 +61,29 @@ jobs:
         working-directory: agents/vercel-ai
         run: npm install --no-audit --no-fund
 
+      - name: Install TypeScript LangGraph dependencies
+        working-directory: agents/langgraph-js
+        run: npm ci --no-audit --no-fund
+
       - name: Run polyglot agent conformance suite
         run: node tests/agent-conformance/run-conformance.mjs
+
+
+  rest-backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [classic-go, classic-cpp, classic-rust, classic-ruby, classic-dotnet, classic-php, classic-kotlin, classic-elixir]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build demo image
+        run: docker build -f docker/Dockerfile.${{ matrix.flavor }} -t demo-ota:${{ matrix.flavor }} .
+      - name: Check REST journey and downstream events
+        run: node tests/rest-backend/conformance.mjs demo-ota:${{ matrix.flavor }}

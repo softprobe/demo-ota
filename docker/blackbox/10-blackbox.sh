@@ -50,7 +50,7 @@ if (window.RecordSdk && !window.__softprobeSession) {
     ingestionKey: "${JS_KEY}",
     serviceName: "${JS_OTA_SVC}",
     captureSemanticActions: true,
-    inputCapture: "secrets-only",
+    inputCapture: "masked",
     otlp: {
       tracesEndpoint: "${JS_ENDPOINT}",
       protocol: "http/protobuf"
@@ -60,7 +60,8 @@ if (window.RecordSdk && !window.__softprobeSession) {
     },
     httpBodyCapture: {
       routes: [
-        { method: "POST", path: "/api/flights/*" }
+        { method: "POST", path: "/api/flights/*" },
+        { method: "POST", path: "/api/flights/orders/query" }
       ]
     }
   });
