@@ -12,8 +12,9 @@ COPY docker/blackbox/sitecustomize.py /opt/softprobe/python/sitecustomize.py
 COPY docker/blackbox/obi.yaml.template /opt/softprobe/obi.yaml.template
 COPY docker/blackbox/10-blackbox.sh /etc/demo-ota/init.d/10-blackbox.sh
 COPY docker/blackbox/20-obi-post-start.sh /etc/demo-ota/post-start.d/20-obi-post-start.sh
-RUN /opt/venv/bin/pip install --no-cache-dir -r /opt/agent/requirements.txt \
-       "softprobe==0.1.2" "opentelemetry-instrumentation-httpx>=0.51b0" \
+RUN ADK_VERSION="$(/opt/venv/bin/python -c 'from importlib.metadata import version; print(version("google-adk"))')" \
+    && /opt/venv/bin/pip install --no-cache-dir -r /opt/agent/requirements.txt \
+       "google-adk==${ADK_VERSION}" "softprobe==0.1.2" "opentelemetry-instrumentation-httpx>=0.51b0" \
     && /opt/venv/bin/pip check \
     && mkdir -p /opt/softprobe/java /tmp/obi-dl \
     && ARCH="$(dpkg --print-architecture)" \
