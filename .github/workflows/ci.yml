@@ -63,3 +63,23 @@ jobs:
 
       - name: Run polyglot agent conformance suite
         run: node tests/agent-conformance/run-conformance.mjs
+
+
+  rest-backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [classic-go, classic-cpp, classic-rust]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build demo image
+        run: docker build -f docker/Dockerfile.${{ matrix.flavor }} -t demo-ota:${{ matrix.flavor }} .
+      - name: Check REST journey and downstream events
+        run: node tests/rest-backend/conformance.mjs demo-ota:${{ matrix.flavor }}

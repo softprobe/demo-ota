@@ -35,18 +35,19 @@ Pre-instrumented `-blackbox` images add `@softprobe/web-record`, agent telemetry
 | `docker/Dockerfile.langgraph-py-blackbox` | `docker.io/softprobe/demo-ota:langgraph-py-blackbox` | `classic-blackbox` plus `softprobe[langchain]` |
 | `docker/Dockerfile.google-adk-py-blackbox` | `docker.io/softprobe/demo-ota:google-adk-py-blackbox` | `classic-blackbox` plus `softprobe` and Google ADK GenAI spans |
 
-## Go REST backend
+## Alternative REST backends
 
-Build the classic site with the Go backend and the existing payment and notification sandbox.
+Build the classic site with the Go, C++, or Rust backend and the existing payment and notification sandbox. Select the corresponding `classic-go`, `classic-cpp`, or `classic-rust` Dockerfile.
 
 ```sh
 docker build -f docker/Dockerfile.classic-go -t demo-ota:classic-go .
+node tests/rest-backend/conformance.mjs demo-ota:classic-go
 docker run --rm -p 127.0.0.1:8080:8080 demo-ota:classic-go
 ```
 
-Open `http://127.0.0.1:8080/` to search, book, look up the order, and pay and issue. The Go service calls the same airline and sandbox APIs as Java. It keeps booking contact metadata in process memory for the demo run. The airline remains the source of truth for order lookup and payment state. The Java flavors serve the separate refund, change, and baggage flows.
+Open `http://127.0.0.1:8080/` to search, book, look up the order, and pay and issue. The backend calls the same airline and sandbox APIs as Java. It keeps booking contact metadata in process memory for the demo run. The airline remains the source of truth for order lookup and payment state. The Java flavors serve the separate refund, change, and baggage flows.
 
-To use an existing demo agent with the Go backend, start its documented runtime with `TRAVEL_OTA_BASE_URL` pointing to the Go image's reachable HTTP address. That runtime owns the model configuration, conversation state, and approval flow.
+To use an existing demo agent with a replacement backend, start its documented runtime with `TRAVEL_OTA_BASE_URL` pointing to the image's reachable HTTP address. That runtime owns the model configuration, conversation state, and approval flow.
 
 ## Run with Docker
 

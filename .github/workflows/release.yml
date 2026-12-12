@@ -25,6 +25,8 @@ jobs:
           - java
           - classic
           - classic-go
+          - classic-cpp
+          - classic-rust
           - vercel-ai
           - langgraph-py
           - google-adk-py
