@@ -93,6 +93,16 @@ This starts local Blackbox and the v1 Vercel AI SDK travel assistant and prepare
 
 Run `./scripts/eval-passenger-name` to replay the Alex Chen name check on V1 and V2 with Promptfoo. The command prints the two Blackbox trace links. To use a dataset exported from Explorer SQL, pass the downloaded JSONL path as its argument.
 
+## Release candidate images
+
+Publish branch `feat/rc` to versioned Docker Hub image tags, then verify the reported image digests before promoting the branch.
+
+```sh
+gh workflow run release.yml --repo softprobe/demo-ota --ref feat/rc -f version=v3.0.0-rc.1
+```
+
+For example, this produces `docker.io/softprobe/demo-ota:v3.0.0-rc.1-classic-go` and `docker.io/softprobe/demo-ota:v3.0.0-rc.1-vercel-ai-blackbox`. The release workflow builds the Blackbox overlays from the matching candidate base images. Stable tags are emitted by the main and tag release workflow paths.
+
 ## Local verification
 
 ```sh

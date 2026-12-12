@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version tag to publish (for example v2.0.0)'
+        description: 'Version to publish (v3.0.0 on main, v3.0.0-rc.1 on feat/rc)'
         required: true
         type: string
 
@@ -15,7 +15,44 @@ permissions:
   contents: write
 
 jobs:
+  release-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.tags.outputs.version }}
+      candidate: ${{ steps.tags.outputs.candidate }}
+    steps:
+      - name: Verify the release branch and version
+        id: tags
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          VERSION="${REQUESTED_VERSION:-$GITHUB_REF_NAME}"
+          CANDIDATE=false
+          case "$GITHUB_REF" in
+            refs/heads/feat/rc)
+              if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*$ ]]; then
+                echo 'Use a release-candidate version such as v3.0.0-rc.1 on feat/rc.' >&2
+                exit 1
+              fi
+              CANDIDATE=true
+              ;;
+            refs/heads/main|refs/tags/v*)
+              if [[ ! "$VERSION" =~ ^v[0-9][0-9A-Za-z_.-]*$ || "$VERSION" =~ -rc\.[1-9][0-9]*$ ]]; then
+                echo 'Use a release version on main or a v-prefixed release tag.' >&2
+                exit 1
+              fi
+              ;;
+            *)
+              echo 'Publish from main, feat/rc or a v-prefixed release tag.' >&2
+              exit 1
+              ;;
+          esac
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "candidate=${CANDIDATE}" >> "$GITHUB_OUTPUT"
+
   publish-base-images:
+    needs: release-version
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -36,14 +73,18 @@ jobs:
 
       - name: Resolve version tag
         id: meta
+        env:
+          VERSION: ${{ needs.release-version.outputs.version }}
+          CANDIDATE: ${{ needs.release-version.outputs.candidate }}
+          FLAVOR: ${{ matrix.flavor }}
         run: |
-          VERSION="${{ inputs.version || github.ref_name }}"
-          FLAVOR="${{ matrix.flavor }}"
-          TAGS="docker.io/softprobe/demo-ota:${FLAVOR},docker.io/softprobe/demo-ota:${VERSION}-${FLAVOR}"
-          if [[ "${FLAVOR}" == "vercel-ai" ]]; then
-            TAGS="${TAGS},docker.io/softprobe/demo-ota:${VERSION},docker.io/softprobe/demo-ota:latest"
+          TAGS="docker.io/softprobe/demo-ota:${VERSION}-${FLAVOR}"
+          if [[ "$CANDIDATE" == false ]]; then
+            TAGS="${TAGS},docker.io/softprobe/demo-ota:${FLAVOR}"
+            if [[ "$FLAVOR" == vercel-ai ]]; then
+              TAGS="${TAGS},docker.io/softprobe/demo-ota:${VERSION},docker.io/softprobe/demo-ota:latest"
+            fi
           fi
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
@@ -69,7 +110,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
 
   publish-blackbox-images:
-    needs: publish-base-images
+    needs: [release-version, publish-base-images]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -86,13 +127,18 @@ jobs:
 
       - name: Resolve blackbox tags
         id: meta
+        env:
+          VERSION: ${{ needs.release-version.outputs.version }}
+          CANDIDATE: ${{ needs.release-version.outputs.candidate }}
+          FLAVOR: ${{ matrix.flavor }}
         run: |
-          VERSION="${{ inputs.version || github.ref_name }}"
-          FLAVOR="${{ matrix.flavor }}"
           BASE_IMAGE="docker.io/softprobe/demo-ota:${VERSION}-${FLAVOR}"
-          TAGS="docker.io/softprobe/demo-ota:${FLAVOR}-blackbox,docker.io/softprobe/demo-ota:${VERSION}-${FLAVOR}-blackbox"
-          if [[ "${FLAVOR}" == "vercel-ai" ]]; then
-            TAGS="${TAGS},docker.io/softprobe/demo-ota:blackbox,docker.io/softprobe/demo-ota:${VERSION}-blackbox"
+          TAGS="${BASE_IMAGE}-blackbox"
+          if [[ "$CANDIDATE" == false ]]; then
+            TAGS="${TAGS},docker.io/softprobe/demo-ota:${FLAVOR}-blackbox"
+            if [[ "$FLAVOR" == vercel-ai ]]; then
+              TAGS="${TAGS},docker.io/softprobe/demo-ota:blackbox,docker.io/softprobe/demo-ota:${VERSION}-blackbox"
+            fi
           fi
           echo "base_image=${BASE_IMAGE}" >> "$GITHUB_OUTPUT"
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
