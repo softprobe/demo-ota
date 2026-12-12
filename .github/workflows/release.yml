@@ -65,6 +65,7 @@ jobs:
           - classic-cpp
           - classic-rust
           - classic-ruby
+          - classic-dotnet
           - vercel-ai
           - langgraph-js
           - langgraph-py
