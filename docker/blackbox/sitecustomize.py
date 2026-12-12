@@ -97,7 +97,7 @@ def _bootstrap() -> None:
     )
     os.environ["OTEL_SERVICE_NAME"] = service_name
     os.environ.setdefault("ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS", "true")
-    os.environ.setdefault("OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT", "true")
+    os.environ.setdefault("OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT", "SPAN_ONLY")
 
     if not ingestion_key and "Authorization=" not in os.environ.get(
         "OTEL_EXPORTER_OTLP_TRACES_HEADERS", ""
