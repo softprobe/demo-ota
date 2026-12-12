@@ -547,6 +547,12 @@ const runtimes = [
     args: ['server.mjs'],
   },
   {
+    flavor: 'langgraph-js',
+    cwd: join(ROOT, 'agents/langgraph-js'),
+    cmd: process.execPath,
+    args: ['server.ts'],
+  },
+  {
     flavor: 'langgraph-py',
     cwd: join(ROOT, 'agents/langgraph-py'),
     cmd: 'uv',

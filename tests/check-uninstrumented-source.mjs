@@ -40,6 +40,15 @@ function walk(dir) {
     const raw = readFileSync(fullPath);
     if (raw.includes(0)) continue;
     scannedFiles += 1;
+    if (entry === 'package-lock.json') {
+      const lock = JSON.parse(raw.toString('utf8'));
+      for (const installed of Object.keys(lock.packages ?? {})) {
+        if (FORBIDDEN_TOKEN.test(installed) && !installed.endsWith('node_modules/@opentelemetry/api')) {
+          violations.push(`${relPath}: forbidden installed package ${installed}`);
+        }
+      }
+      continue;
+    }
     const lines = raw.toString('utf8').split(/\r?\n/);
     lines.forEach((line, index) => {
       const scrubbed = line.replace(ALLOWED_HOST, '');

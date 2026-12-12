@@ -1,0 +1,14 @@
+ARG DEMO_OTA_BASE_IMAGE=docker.io/softprobe/demo-ota:v3.0.0-vercel-ai@sha256:ffdb919f9dd5fda6f9c86500af09cc6da5aba67c16c71363dca3ce618b15b5e7
+
+FROM node:22-bookworm-slim AS agent-build
+WORKDIR /opt/langgraph-js
+COPY agents/langgraph-js/package*.json ./
+RUN npm ci --omit=dev --ignore-scripts
+COPY agents/langgraph-js/server.ts ./server.ts
+
+FROM ${DEMO_OTA_BASE_IMAGE}
+COPY --from=agent-build /opt/langgraph-js /opt/langgraph-js
+COPY agents/vercel-ai/server.mjs agents/vercel-ai/booking.mjs /opt/agent/
+RUN ln -s /opt/agent /opt/vercel-ai
+ENV AGENT_WORKDIR="/opt/langgraph-js"
+ENV AGENT_CMD="node server.ts"

@@ -65,6 +65,7 @@ jobs:
           - classic-cpp
           - classic-rust
           - vercel-ai
+          - langgraph-js
           - langgraph-py
           - google-adk-py
     steps:
