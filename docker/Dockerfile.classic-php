@@ -1,0 +1,32 @@
+FROM golang:1.23-bookworm AS sandbox-build
+WORKDIR /src/ota-sandbox
+COPY services/ota-sandbox ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ota-sandbox .
+
+FROM docker.io/library/composer:2.9@sha256:b09bccd91a78fe8a9ab4b33d707b862e8fe54fec17782e32683ad2a69c46867d AS composer-bin
+
+FROM docker.io/library/php:8.4.28-cli-bookworm@sha256:93a0fed307238c5645ccff9d4b87625bd5b96fdfa987e243dab531fd6140bac8 AS php-dependencies
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends unzip \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=composer-bin /usr/bin/composer /usr/local/bin/composer
+WORKDIR /opt/travel-ota
+COPY services/travel-ota-php/composer.json services/travel-ota-php/composer.lock ./
+RUN composer install --no-dev --no-interaction --prefer-dist --classmap-authoritative
+
+FROM docker.io/library/php:8.4.28-cli-bookworm@sha256:93a0fed307238c5645ccff9d4b87625bd5b96fdfa987e243dab531fd6140bac8
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl nginx \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/travel-ota
+COPY --from=php-dependencies /opt/travel-ota/ ./
+COPY services/travel-ota-php/index.php services/travel-ota-php/travel_ota.php ./
+COPY --chmod=0755 services/travel-ota-php/run /usr/local/bin/travel-ota
+COPY --from=sandbox-build /out/ota-sandbox /usr/local/bin/ota-sandbox
+COPY apps/ota-web /opt/ota-web
+COPY docker/nginx.conf.template /etc/nginx/nginx.conf.template
+COPY --chmod=0755 docker/entrypoint.sh /entrypoint.sh
+RUN mkdir -p /opt/chat-web
+
+EXPOSE 8080
+ENTRYPOINT ["/entrypoint.sh"]

@@ -1,0 +1,13 @@
+{
+    "name": "travel-ota/classic-php",
+    "type": "project",
+    "require": {
+        "php": "^8.4",
+        "guzzlehttp/guzzle": "7.18.0",
+        "slim/psr7": "1.8.2",
+        "slim/slim": "4.16.1"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}
