@@ -37,7 +37,7 @@ Pre-instrumented `-blackbox` images add `@softprobe/web-record`, agent telemetry
 
 ## Alternative REST backends
 
-Build the classic site with the Go, C++, or Rust backend and the existing payment and notification sandbox. Select the corresponding `classic-go`, `classic-cpp`, or `classic-rust` Dockerfile.
+Build the classic site with the Go, C++, Rust, or Ruby backend and the existing payment and notification sandbox. Select the corresponding `classic-go`, `classic-cpp`, `classic-rust`, or `classic-ruby` Dockerfile.
 
 ```sh
 docker build -f docker/Dockerfile.classic-go -t demo-ota:classic-go .

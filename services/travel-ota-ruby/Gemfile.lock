@@ -1,0 +1,22 @@
+GEM
+  remote: https://rubygems.org/
+  specs:
+    bigdecimal (3.1.8)
+    rack (3.2.9)
+    rackup (2.3.1)
+      rack (>= 3)
+    webrick (1.9.2)
+
+PLATFORMS
+  aarch64-linux
+  ruby
+  x86_64-linux
+
+DEPENDENCIES
+  bigdecimal (= 3.1.8)
+  rack (= 3.2.9)
+  rackup (= 2.3.1)
+  webrick (= 1.9.2)
+
+BUNDLED WITH
+   2.6.9

@@ -1,0 +1,23 @@
+FROM golang:1.23-bookworm AS sandbox-build
+WORKDIR /src/ota-sandbox
+COPY services/ota-sandbox ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ota-sandbox .
+
+FROM docker.io/library/ruby:3.4.13-slim-bookworm@sha256:b9ca1b2b1f19a50b4f496c5c3af813151dd03a19ee053c157c4ee569c1e581bb
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl nginx \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /opt/travel-ota
+COPY services/travel-ota-ruby/Gemfile services/travel-ota-ruby/Gemfile.lock ./
+RUN bundle install
+COPY services/travel-ota-ruby/app.rb services/travel-ota-ruby/config.ru ./
+COPY --chmod=0755 services/travel-ota-ruby/run /usr/local/bin/travel-ota
+COPY --from=sandbox-build /out/ota-sandbox /usr/local/bin/ota-sandbox
+COPY apps/ota-web /opt/ota-web
+COPY docker/nginx.conf.template /etc/nginx/nginx.conf.template
+COPY --chmod=0755 docker/entrypoint.sh /entrypoint.sh
+RUN mkdir -p /opt/chat-web
+
+EXPOSE 8080
+ENTRYPOINT ["/entrypoint.sh"]
