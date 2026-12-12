@@ -18,6 +18,10 @@ function serveAirline() {
   let paid = false;
   let booked = false;
   createServer(async (req, res) => {
+    if (req.method === 'GET' && req.url === '/healthz') {
+      res.writeHead(204).end();
+      return;
+    }
     try {
       let body = '';
       for await (const chunk of req) body += chunk;
@@ -153,6 +157,19 @@ async function assertDemoJourney(base) {
   ]);
 }
 
+async function waitForHealth(container, label) {
+  const port = docker(['port', container, '8080/tcp']).split(':').at(-1);
+  const base = `http://127.0.0.1:${port}`;
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    const ready = await fetch(`${base}/healthz`, { signal: AbortSignal.timeout(500) })
+      .then(response => response.ok, () => false);
+    if (ready) return base;
+    await setTimeout(100);
+  }
+  throw new Error(`${label} startup timed out`);
+}
+
 async function run(image) {
   const id = `demo-ota-contract-${randomBytes(5).toString('hex')}`;
   const fixture = `${id}-airline`;
@@ -160,19 +177,12 @@ async function run(image) {
   docker(['network', 'create', id]);
   try {
     docker(['run', '-d', '--rm', '--name', fixture, '--network', id, '--network-alias', 'airline',
-      '-v', `${fileURLToPath(import.meta.url)}:/conformance.mjs:ro`, 'node:22-bookworm-slim', 'node', '/conformance.mjs', 'serve']);
+      '-p', '127.0.0.1::8080', '-v', `${fileURLToPath(import.meta.url)}:/conformance.mjs:ro`,
+      'node:22-bookworm-slim', 'node', '/conformance.mjs', 'serve']);
+    await waitForHealth(fixture, 'Airline simulator');
     docker(['run', '-d', '--rm', '--name', app, '--network', id, '-p', '127.0.0.1::8080',
       '-e', 'AIRLINE_NDC_BASE_URL=http://airline:8080', image]);
-    const port = docker(['port', app, '8080']).split(':').at(-1);
-    const base = `http://127.0.0.1:${port}`;
-    const deadline = Date.now() + 30_000;
-    while (true) {
-      const ready = await fetch(`${base}/healthz`, { signal: AbortSignal.timeout(500) })
-        .then(response => response.ok, () => false);
-      if (ready) break;
-      assert(Date.now() < deadline, 'Demo startup timed out');
-      await setTimeout(100);
-    }
+    const base = await waitForHealth(app, 'Demo');
     await assertDemoJourney(base);
     for (const path of ['/agent/api/sessions', '/api/bookings/sessions/obsolete']) {
       const status = docker(['exec', app, 'curl', '-sS', '-o', '/dev/null', '-w', '%{http_code}',
