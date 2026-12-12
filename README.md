@@ -10,7 +10,7 @@ Each single-container image runs only the processes needed for its flavor behind
 
 - `apps/ota-web/` serves the traditional multi-page flight booking web app at `/`.
 - `apps/chat-web/` serves the AI travel assistant web app at `/agent` in AI flavors.
-- `agents/vercel-ai/`, `agents/langgraph-py/`, and `agents/google-adk-py/` own conversation state and expose the shared `/agent/api/*` HTTP contract.
+- The Vercel AI, TypeScript LangGraph, Python LangGraph, and Google ADK agents own conversation state and expose the shared `/agent/api/*` HTTP contract.
 - `services/travel-ota/` runs the Java 21 Spring Boot backend on `127.0.0.1:8081` with all nine `NdcHttpRouter` HTTP client libraries, PostgreSQL persistence on `127.0.0.1:5432`, orders, and payments. The agent runtimes enforce `TRV-01` before submitting an order.
 - `services/ota-sandbox/` runs a static Go service for payment authorization on `127.0.0.1:8082` and confirmation notifications on `127.0.0.1:8083`, plus `/__sandbox/deliveries` inspection.
 
@@ -72,11 +72,20 @@ docker run --rm --privileged -p 8080:8080 \
 
 Open `http://127.0.0.1:8080/` for the traditional travel site or `http://127.0.0.1:8080/agent` for the AI travel agent. On macOS or non-privileged containers without Linux eBPF tracefs, `-blackbox` images fall back automatically to the OpenTelemetry Java agent on `travel-ota`.
 
+### TypeScript LangGraph
+
+Build the TypeScript profile and open `/agent`. The same browser, approval routes, Java business API and sandbox are bundled with a LangGraph model and tool loop.
+
+```sh
+docker build -f docker/Dockerfile.langgraph-js -t demo-ota:langgraph-js .
+docker run --rm -p 127.0.0.1:8080:8080 -e OPENAI_API_KEY demo-ota:langgraph-js
+```
+
 The AI Blackbox images trace approval and payment on `travel-agent`, including the review request ID, action outcome, and booking status where available. The spans connect the browser request to the Java backend calls, including order verification.
 
 The Google ADK Blackbox overlay puts model messages and tool arguments and results on the native ADK spans with `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_ONLY`. Reasoning verification requires a model that exposes reasoning content.
 
-Model provider variables supported across `vercel-ai`, `langgraph-py`, and `google-adk-py`:
+Model provider variables supported across the AI profiles:
 
 - `GOOGLE_GENERATIVE_AI_API_KEY` for Google Gemini
 - `OPENAI_API_KEY` for OpenAI

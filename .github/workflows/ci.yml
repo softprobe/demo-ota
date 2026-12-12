@@ -61,6 +61,10 @@ jobs:
         working-directory: agents/vercel-ai
         run: npm install --no-audit --no-fund
 
+      - name: Install TypeScript LangGraph dependencies
+        working-directory: agents/langgraph-js
+        run: npm ci --no-audit --no-fund
+
       - name: Run polyglot agent conformance suite
         run: node tests/agent-conformance/run-conformance.mjs
 

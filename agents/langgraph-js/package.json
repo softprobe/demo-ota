@@ -1,0 +1,21 @@
+{
+  "name": "demo-ota-agent-langgraph-js",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "dependencies": {
+    "@langchain/anthropic": "1.6.9",
+    "@langchain/core": "1.5.4",
+    "@langchain/google-genai": "2.3.9",
+    "@langchain/langgraph": "1.8.0",
+    "@langchain/openai": "1.8.8",
+    "zod": "4.6.7"
+  },
+  "scripts": {
+    "start": "node server.ts",
+    "check": "node --check server.ts"
+  }
+}
