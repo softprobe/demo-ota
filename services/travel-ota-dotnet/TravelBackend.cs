@@ -6,6 +6,7 @@ using System.Text.Json;
 sealed class TravelBackend(HttpClient client)
 {
     public const int MaxJsonBytes = 10 << 20;
+    private static readonly JsonSerializerOptions WireJson = new();
 
     private readonly string airlineUrl = Setting("AIRLINE_NDC_BASE_URL", "https://spair.softprobe.ai/ndc/v21.3");
     private readonly string paymentUrl = Setting("PAYMENT_SANDBOX_BASE_URL", "http://127.0.0.1:8082");
@@ -248,11 +249,10 @@ sealed class TravelBackend(HttpClient client)
     {
         try
         {
-            using var body = JsonContent.Create(request, options: new JsonSerializerOptions());
+            using var body = JsonContent.Create(request, options: WireJson);
             using var response = await client.PostAsync(origin.TrimEnd('/') + path, body, cancellation);
             if (!response.IsSuccessStatusCode)
                 throw new TravelRequestException($"{path} returned HTTP {(int)response.StatusCode}");
-            await response.Content.LoadIntoBufferAsync(MaxJsonBytes, cancellation);
             return await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: cancellation);
         }
         catch (HttpRequestException)

@@ -6,7 +6,11 @@ builder.WebHost.ConfigureKestrel(options =>
     options.Limits.MaxRequestBodySize = TravelBackend.MaxJsonBytes;
 });
 var app = builder.Build();
-using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+using var client = new HttpClient
+{
+    Timeout = TimeSpan.FromSeconds(10),
+    MaxResponseContentBufferSize = TravelBackend.MaxJsonBytes,
+};
 var travel = new TravelBackend(client);
 
 MapFlight("/api/flights/search", "Flight search failed", travel.Search);
