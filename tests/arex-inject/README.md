@@ -1,32 +1,33 @@
-# Classic Java injection specifications
+# Classic Java injection tests
 
-[Arex Inject #728](https://github.com/softprobe/dev/issues/728) defines
-[the 88 case IDs](https://github.com/softprobe/dev/blob/cursor/arex-inject-epic-6443/docs/plans/arex-inject-cases.md) and the proposed
-Node driver. Each test title starts with its catalog ID. The seven travel
-specs cover 85 business paths. The routing spec covers competing owners,
-foreign traces and reuse after close.
+See [the case catalog and source checks](https://github.com/softprobe/dev/issues/744)
+for the 88 Playwright tests. Each test calls `inject.start` with its own targets,
+chooses the provider response in `handle(ctx)`, verifies the ordered deliveries
+with `run.verify`, and calls `run.stop` in `finally`.
 
-## Review now
+Start with [P06 in payment.spec.ts](specs/payment.spec.ts). The handler
+returns HTTP 402 for `authorize`. The browser receives HTTP 400 from Java.
+Arex must report five deliveries ending at `authorize`. PostgreSQL must
+contain the pending order and no payment.
 
-Run `npm ci` and `npm run typecheck` here. The declaration in `inject.d.ts`
-only describes the proposed module. It cannot execute a handler. No browser,
-server, credentials or database are required for this check.
+Use the [workspace runner and revisions tracked in #741](https://github.com/softprobe/dev/issues/741)
+to install the packed driver and browser tracing package in a disposable
+copy. The runner launches the published classic image, sets `OTA_BASE_URL`
+and `OTA_DATABASE_URL`, and supplies the authenticated driver connection.
+Keep the database private and dispose of it after the run.
 
-## Runtime prerequisites for [#741](https://github.com/softprobe/dev/issues/741)
+## Read the evidence
 
-- Replace the declaration with the actual SDK and type-check again. Configure
-  its authenticated Arex client for a disposable classic Java deployment.
-  Enable external agent delivery on every client in the operation map.
-- Provide `OTA_BASE_URL` for the test origin and `OTA_DATABASE_URL` for
-  read access to the same isolated PostgreSQL database used by the app.
-  Use the MEA tax region, downstream services enabled and email enabled.
-  The UI needs its normal Bootstrap resources. Use synthetic data only.
-- Deny public provider egress. Connect the baseline airline to a local
-  counting provider serving CT900. The outer harness must independently
-  check its ledger per test. Expect one search each in X01 and X03 and no
-  other provider traffic. The harness owns database disposal.
-- Run `npm test` only with the above pieces in place. Check UI or change API
-  results, database rows and drained Java receipts together. C02–C08 do a
-  browser lookup before a correlated API POST because the UI has no change
-  submission form. Keep S05, P20 and G01–G03 active even if they expose
-  application defects.
+The runner compares Playwright attachments with native receipts and the
+provider log. Check the session, trace, call, operation, attempt, outcome
+and payload digest for each delivery.
+
+- P20 expects the driver to report `FAIL` for an extra `ticketed` call after
+  a failed payment. It checks all seven receipts, the payment row and
+  the pending order. An accepted sequence or an `INVALID` result fails the test.
+- S05, G01 through G03 and Q05 through Q10 check injection and the Java
+  response. The report records page errors and presentation details separately.
+- C02 through C08 call `run.post` after a browser lookup. The change modal
+  only links back to search.
+- X01 and X03 each allow one ordinary search that returns CT900. X02 checks
+  that a copied session with an unknown trace cannot consume attempt one.

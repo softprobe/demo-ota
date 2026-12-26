@@ -1,74 +1,30 @@
-import type { Operation } from "./handle";
 import { randomBytes } from "node:crypto";
-
-export type Effect =
-  | "normal"
-  | "twoFlights"
-  | "twoFares"
-  | "calendar"
-  | "empty"
-  | "timeout"
-  | "badJson"
-  | "missing"
-  | "nullJson"
-  | "soldOut"
-  | "retry"
-  | "sample"
-  | "expired"
-  | "invalidAmount"
-  | "undelivered"
-  | "declined"
-  | "blankId"
-  | "missingId"
-  | "alipay"
-  | "wechat"
-  | "cancelled"
-  | "changed"
-  | "pending"
-  | "notFound"
-  | "surname"
-  | "denied"
-  | "changeLink"
-  | "noCities"
-  | "double"
-  | "sports"
-  | 401
-  | 402
-  | 403
-  | 404
-  | 429
-  | 500
-  | 503
-  | 504;
 
 export type World = {
   bookingId: string;
   confirmation: string;
   date: string;
-  target: Operation;
-  effect: Effect;
   paymentMethod: "CREDIT_CARD" | "ALIPAY" | "WECHAT";
   bags: number;
   baggageType: "CHECKED" | "SPORTS_EQUIPMENT";
 };
 
-export function tomorrow(): string {
+function tomorrow(): string {
   const date = new Date();
   date.setDate(date.getDate() + 1);
   return date.toISOString().slice(0, 10);
 }
 
-export function freshWorld(target: Operation, effect: Effect): World {
+export function freshWorld(options: Partial<Pick<World, "paymentMethod" | "bags" | "baggageType">> = {}): World {
   const token = randomBytes(12).toString("hex");
   return {
     bookingId: `bk-${token}`,
     confirmation: `PNR${token.toUpperCase()}`,
     date: tomorrow(),
-    target,
-    effect,
-    paymentMethod: effect === "alipay" ? "ALIPAY" : effect === "wechat" ? "WECHAT" : "CREDIT_CARD",
-    bags: effect === "double" ? 2 : 1,
-    baggageType: effect === "sports" ? "SPORTS_EQUIPMENT" : "CHECKED",
+    paymentMethod: "CREDIT_CARD",
+    bags: 1,
+    baggageType: "CHECKED",
+    ...options,
   };
 }
 

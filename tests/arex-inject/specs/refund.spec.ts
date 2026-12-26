@@ -1,42 +1,214 @@
-import { expect } from "@playwright/test";
-import { lookup, refund } from "../src/browser";
+import assert from "node:assert/strict";
+import { expect, test } from "@playwright/test";
+import { inject, type ExpectedAttempt } from "@softprobe/inject/playwright";
+import { lookup, refund as requestRefund } from "../src/browser";
 import { order } from "../src/db";
-import { outcomeFor } from "../src/handle";
-import { test, verify } from "../src/run";
+import { assertReceipts, observe } from "../src/evidence";
+import { orderView, refund as refundResult } from "../src/payloads";
+import { matchesRequest } from "../src/request";
+import { retrieve, refund, type Operation } from "../src/targets";
 import { freshWorld } from "../src/world";
 
-test("R01 refund deducts the fee and cancels the order", async ({ page, start }) => {
-  const world = freshWorld("refund", "normal");
-  const run = await start(world, "refund");
-  await lookup(page, world);
-  const response = await refund(page, 200);
-  expect(await response.json()).toMatchObject({
-    status: "SUCCESS", bookingId: world.bookingId, refundAmount: 108,
-    cancellationFee: 8, netRefundAmount: 100, currency: "USD",
+test("R01 refund deducts the fee and cancels the order", async ({ page, context, baseURL }) => {
+  assert(baseURL, "Set OTA_BASE_URL to the isolated classic test origin");
+  const world = freshWorld();
+  const journey = observe(page, baseURL, world);
+  const run = await inject.start({
+    context,
+    baseURL,
+    targets: { retrieve, refund },
+    handle(ctx) {
+      if (!matchesRequest(ctx, run.sessionId, world)) return ctx.fail("Unexpected " + ctx.operation + " request");
+      switch (ctx.operation) {
+        case "retrieve": return ctx.reply(200, orderView(world, "CONFIRMED", "PAID"));
+        case "refund": return ctx.reply(200, refundResult(world, "SUCCESS", "100"));
+      }
+    },
   });
-  await expect(page.locator("#resultModalTitle")).toHaveText("Refund Request Successful");
-  await expect(page.locator("#resultModalBody")).toContainText("Net Refund: USD 100");
-  expect(await order(world.bookingId)).toMatchObject({ status: "CANCELLED", payment_status: "REFUNDED" });
-  await verify(run, [["retrieve", 200], ["refund", 200]]);
+  try {
+    await lookup(page, world);
+    const response = await requestRefund(page, 200);
+    const expected = [
+      { operation: "retrieve", attempt: 1, outcome: 200 },
+      { operation: "refund", attempt: 1, outcome: 200 },
+    ] satisfies ExpectedAttempt<Operation>[];
+    const receipts = await run.verify(expected);
+    assertReceipts(run.sessionId, receipts, expected);
+    expect(await response.json()).toMatchObject({
+      status: "SUCCESS", bookingId: world.bookingId, refundAmount: 108,
+      cancellationFee: 8, netRefundAmount: 100, currency: "USD",
+    });
+    await expect(page.locator("#resultModalTitle")).toHaveText("Refund Request Successful");
+    await expect(page.locator("#resultModalBody")).toContainText("Net Refund: USD 100");
+    expect(await order(world.bookingId)).toMatchObject({ status: "CANCELLED", payment_status: "REFUNDED" });
+  } finally {
+    await run.stop().finally(() => journey.attach(run.sessionId, run.history()));
+  }
 });
 
-const failures = [
-  ["R02", "denied", "Fare is non-refundable"], ["R03", "notFound", "Record not found"],
-  ["R04", "timeout", null], ["R05", "badJson", null], ["R06", "invalidAmount", null],
-] as const;
-
-for (const [id, effect, reason] of failures) {
-  test(`${id} refund failure ${effect} keeps the paid order`, async ({ page, start }) => {
-    const world = freshWorld("refund", effect);
-    const run = await start(world, "refund");
-    await lookup(page, world);
-    const response = await refund(page, reason ? 200 : 400);
-    expect(await response.json()).toMatchObject(reason
-      ? { status: "FAILED", failureReason: reason }
-      : { error: "Refund processing failed" });
-    await expect(page.locator("#resultModalTitle")).toHaveText("Refund Request Failed");
-    if (reason) await expect(page.locator("#resultModalBody")).toContainText(reason);
-    expect(await order(world.bookingId)).toMatchObject({ status: "CONFIRMED", payment_status: "PAID" });
-    await verify(run, [["retrieve", 200], ["refund", outcomeFor(effect)]]);
+test("R02 non-refundable fare keeps the paid order", async ({ page, context, baseURL }) => {
+  assert(baseURL, "Set OTA_BASE_URL to the isolated classic test origin");
+  const world = freshWorld();
+  const journey = observe(page, baseURL, world);
+  const run = await inject.start({
+    context,
+    baseURL,
+    targets: { retrieve, refund },
+    handle(ctx) {
+      if (!matchesRequest(ctx, run.sessionId, world)) return ctx.fail("Unexpected " + ctx.operation + " request");
+      switch (ctx.operation) {
+        case "retrieve": return ctx.reply(200, orderView(world, "CONFIRMED", "PAID"));
+        case "refund": return ctx.reply(200, refundResult(world, "FAILED", "0"));
+      }
+    },
   });
-}
+  try {
+    await lookup(page, world);
+    const response = await requestRefund(page, 200);
+    const expected = [
+      { operation: "retrieve", attempt: 1, outcome: 200 },
+      { operation: "refund", attempt: 1, outcome: 200 },
+    ] satisfies ExpectedAttempt<Operation>[];
+    const receipts = await run.verify(expected);
+    assertReceipts(run.sessionId, receipts, expected);
+    expect(await response.json()).toMatchObject({ status: "FAILED", failureReason: "Fare is non-refundable" });
+    await expect(page.locator("#resultModalTitle")).toHaveText("Refund Request Failed");
+    await expect(page.locator("#resultModalBody")).toContainText("Fare is non-refundable");
+    expect(await order(world.bookingId)).toMatchObject({ status: "CONFIRMED", payment_status: "PAID" });
+  } finally {
+    await run.stop().finally(() => journey.attach(run.sessionId, run.history()));
+  }
+});
+
+test("R03 missing refund record keeps the paid order", async ({ page, context, baseURL }) => {
+  assert(baseURL, "Set OTA_BASE_URL to the isolated classic test origin");
+  const world = freshWorld();
+  const journey = observe(page, baseURL, world);
+  const run = await inject.start({
+    context,
+    baseURL,
+    targets: { retrieve, refund },
+    handle(ctx) {
+      if (!matchesRequest(ctx, run.sessionId, world)) return ctx.fail("Unexpected " + ctx.operation + " request");
+      switch (ctx.operation) {
+        case "retrieve": return ctx.reply(200, orderView(world, "CONFIRMED", "PAID"));
+        case "refund": return ctx.reply(200, refundResult(world, "FAILED", "0", "Record not found"));
+      }
+    },
+  });
+  try {
+    await lookup(page, world);
+    const response = await requestRefund(page, 200);
+    const expected = [
+      { operation: "retrieve", attempt: 1, outcome: 200 },
+      { operation: "refund", attempt: 1, outcome: 200 },
+    ] satisfies ExpectedAttempt<Operation>[];
+    const receipts = await run.verify(expected);
+    assertReceipts(run.sessionId, receipts, expected);
+    expect(await response.json()).toMatchObject({ status: "FAILED", failureReason: "Record not found" });
+    await expect(page.locator("#resultModalTitle")).toHaveText("Refund Request Failed");
+    await expect(page.locator("#resultModalBody")).toContainText("Record not found");
+    expect(await order(world.bookingId)).toMatchObject({ status: "CONFIRMED", payment_status: "PAID" });
+  } finally {
+    await run.stop().finally(() => journey.attach(run.sessionId, run.history()));
+  }
+});
+
+test("R04 refund read timeout keeps the paid order", async ({ page, context, baseURL }) => {
+  assert(baseURL, "Set OTA_BASE_URL to the isolated classic test origin");
+  const world = freshWorld();
+  const journey = observe(page, baseURL, world);
+  const run = await inject.start({
+    context,
+    baseURL,
+    targets: { retrieve, refund },
+    handle(ctx) {
+      if (!matchesRequest(ctx, run.sessionId, world)) return ctx.fail("Unexpected " + ctx.operation + " request");
+      switch (ctx.operation) {
+        case "retrieve": return ctx.reply(200, orderView(world, "CONFIRMED", "PAID"));
+        case "refund": return ctx.timeout("read");
+      }
+    },
+  });
+  try {
+    await lookup(page, world);
+    const response = await requestRefund(page, 400);
+    const expected = [
+      { operation: "retrieve", attempt: 1, outcome: 200 },
+      { operation: "refund", attempt: 1, outcome: "timeout" },
+    ] satisfies ExpectedAttempt<Operation>[];
+    const receipts = await run.verify(expected);
+    assertReceipts(run.sessionId, receipts, expected);
+    expect(await response.json()).toMatchObject({ error: "Refund processing failed" });
+    await expect(page.locator("#resultModalTitle")).toHaveText("Refund Request Failed");
+    expect(await order(world.bookingId)).toMatchObject({ status: "CONFIRMED", payment_status: "PAID" });
+  } finally {
+    await run.stop().finally(() => journey.attach(run.sessionId, run.history()));
+  }
+});
+
+test("R05 malformed refund JSON keeps the paid order", async ({ page, context, baseURL }) => {
+  assert(baseURL, "Set OTA_BASE_URL to the isolated classic test origin");
+  const world = freshWorld();
+  const journey = observe(page, baseURL, world);
+  const run = await inject.start({
+    context,
+    baseURL,
+    targets: { retrieve, refund },
+    handle(ctx) {
+      if (!matchesRequest(ctx, run.sessionId, world)) return ctx.fail("Unexpected " + ctx.operation + " request");
+      switch (ctx.operation) {
+        case "retrieve": return ctx.reply(200, orderView(world, "CONFIRMED", "PAID"));
+        case "refund": return ctx.raw(200, "{", "application/json");
+      }
+    },
+  });
+  try {
+    await lookup(page, world);
+    const response = await requestRefund(page, 400);
+    const expected = [
+      { operation: "retrieve", attempt: 1, outcome: 200 },
+      { operation: "refund", attempt: 1, outcome: 200 },
+    ] satisfies ExpectedAttempt<Operation>[];
+    const receipts = await run.verify(expected);
+    assertReceipts(run.sessionId, receipts, expected);
+    expect(await response.json()).toMatchObject({ error: "Refund processing failed" });
+    await expect(page.locator("#resultModalTitle")).toHaveText("Refund Request Failed");
+    expect(await order(world.bookingId)).toMatchObject({ status: "CONFIRMED", payment_status: "PAID" });
+  } finally {
+    await run.stop().finally(() => journey.attach(run.sessionId, run.history()));
+  }
+});
+
+test("R06 invalid refund amount keeps the paid order", async ({ page, context, baseURL }) => {
+  assert(baseURL, "Set OTA_BASE_URL to the isolated classic test origin");
+  const world = freshWorld();
+  const journey = observe(page, baseURL, world);
+  const run = await inject.start({
+    context,
+    baseURL,
+    targets: { retrieve, refund },
+    handle(ctx) {
+      if (!matchesRequest(ctx, run.sessionId, world)) return ctx.fail("Unexpected " + ctx.operation + " request");
+      switch (ctx.operation) {
+        case "retrieve": return ctx.reply(200, orderView(world, "CONFIRMED", "PAID"));
+        case "refund": return ctx.reply(200, refundResult(world, "SUCCESS", "not-a-number"));
+      }
+    },
+  });
+  try {
+    await lookup(page, world);
+    const response = await requestRefund(page, 400);
+    const expected = [
+      { operation: "retrieve", attempt: 1, outcome: 200 },
+      { operation: "refund", attempt: 1, outcome: 200 },
+    ] satisfies ExpectedAttempt<Operation>[];
+    const receipts = await run.verify(expected);
+    assertReceipts(run.sessionId, receipts, expected);
+    expect(await response.json()).toMatchObject({ error: "Refund processing failed" });
+    await expect(page.locator("#resultModalTitle")).toHaveText("Refund Request Failed");
+    expect(await order(world.bookingId)).toMatchObject({ status: "CONFIRMED", payment_status: "PAID" });
+  } finally {
+    await run.stop().finally(() => journey.attach(run.sessionId, run.history()));
+  }
+});

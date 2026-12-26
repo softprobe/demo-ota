@@ -79,10 +79,10 @@ export async function pay(page: Page, world: World, result: "success" | "failed"
   }
 }
 
-export async function lookup(page: Page, world: World, status = 200) {
+export async function lookup(page: Page, world: World, status = 200, lastName = LAST_NAME) {
   await page.goto("/orders.html");
   await page.fill("#confirmationNumber", world.confirmation);
-  await page.fill("#passengerLastName", world.effect === "surname" ? "Wrong" : LAST_NAME);
+  await page.fill("#passengerLastName", lastName);
   const response = await submit(page, page.locator("#searchOrderForm button[type=submit]"), "orders/query", status);
   if (status === 200) {
     await expect(page.locator("#orderConfirmation")).toHaveText(world.confirmation);

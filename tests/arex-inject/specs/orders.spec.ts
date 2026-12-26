@@ -1,54 +1,307 @@
-import { expect } from "@playwright/test";
+import assert from "node:assert/strict";
+import { expect, test } from "@playwright/test";
+import { inject, type ExpectedAttempt } from "@softprobe/inject/playwright";
 import { lookup } from "../src/browser";
 import { order } from "../src/db";
-import { outcomeFor } from "../src/handle";
-import { test, verify } from "../src/run";
+import { assertReceipts, observe } from "../src/evidence";
+import { ndcError, orderView } from "../src/payloads";
+import { matchesRequest } from "../src/request";
+import { retrieve, type Operation } from "../src/targets";
 import { freshWorld } from "../src/world";
 
-const snapshots = [
-  ["Q01", "normal", "CONFIRMED", "PAID", ["Request Refund", "Change Flight", "Purchase Baggage"]],
-  ["Q02", "cancelled", "CANCELLED", "REFUNDED", []],
-  ["Q03", "changed", "CHANGED", "PAID", ["Purchase Baggage"]],
-  ["Q04", "pending", "CONFIRMED", "PENDING", undefined],
-] as const;
-
-for (const [id, effect, status, payment, actions] of snapshots) {
-  test(`${id} lookup shows ${status} and ${payment}`, async ({ page, start }) => {
-    const world = freshWorld("retrieve", effect);
-    const run = await start(world, "lookup");
+test("Q01 confirmed paid lookup offers refund, change and baggage", async ({ page, context, baseURL }) => {
+  assert(baseURL, "Set OTA_BASE_URL to the isolated classic test origin");
+  const world = freshWorld();
+  const journey = observe(page, baseURL, world);
+  const run = await inject.start({
+    context,
+    baseURL,
+    targets: { retrieve },
+    handle(ctx) {
+      if (!matchesRequest(ctx, run.sessionId, world)) return ctx.fail("Unexpected " + ctx.operation + " request");
+      return ctx.reply(200, orderView(world, "CONFIRMED", "PAID"));
+    },
+  });
+  try {
     await lookup(page, world);
-    await expect(page.locator("#orderStatus")).toHaveText(status);
-    await expect(page.locator("#paymentInfo .badge")).toHaveText(payment);
-    if (actions) {
-      const buttons = page.locator("#actionButtons button");
-      await expect(buttons).toHaveCount(actions.length);
-      if (actions.length) await expect(buttons).toHaveText([...actions]);
-    }
+    const expected = [
+      { operation: "retrieve", attempt: 1, outcome: 200 },
+    ] satisfies ExpectedAttempt<Operation>[];
+    const receipts = await run.verify(expected);
+    assertReceipts(run.sessionId, receipts, expected);
+    await expect(page.locator("#orderStatus")).toHaveText("CONFIRMED");
+    await expect(page.locator("#paymentInfo .badge")).toHaveText("PAID");
+    await expect(page.locator("#actionButtons button")).toHaveText(["Request Refund", "Change Flight", "Purchase Baggage"]);
     expect(await order(world.bookingId)).toMatchObject({
-      confirmation_number: world.confirmation, status, payment_status: payment,
+      confirmation_number: world.confirmation, status: "CONFIRMED", payment_status: "PAID",
     });
-    await verify(run, [["retrieve", 200]]);
+  } finally {
+    await run.stop().finally(() => journey.attach(run.sessionId, run.history()));
+  }
+});
+
+test("Q02 cancelled refunded lookup offers no actions", async ({ page, context, baseURL }) => {
+  assert(baseURL, "Set OTA_BASE_URL to the isolated classic test origin");
+  const world = freshWorld();
+  const journey = observe(page, baseURL, world);
+  const run = await inject.start({
+    context,
+    baseURL,
+    targets: { retrieve },
+    handle(ctx) {
+      if (!matchesRequest(ctx, run.sessionId, world)) return ctx.fail("Unexpected " + ctx.operation + " request");
+      return ctx.reply(200, orderView(world, "CANCELLED", "REFUNDED"));
+    },
   });
-}
+  try {
+    await lookup(page, world);
+    const expected = [
+      { operation: "retrieve", attempt: 1, outcome: 200 },
+    ] satisfies ExpectedAttempt<Operation>[];
+    const receipts = await run.verify(expected);
+    assertReceipts(run.sessionId, receipts, expected);
+    await expect(page.locator("#orderStatus")).toHaveText("CANCELLED");
+    await expect(page.locator("#paymentInfo .badge")).toHaveText("REFUNDED");
+    await expect(page.locator("#actionButtons button")).toHaveCount(0);
+    expect(await order(world.bookingId)).toMatchObject({
+      confirmation_number: world.confirmation, status: "CANCELLED", payment_status: "REFUNDED",
+    });
+  } finally {
+    await run.stop().finally(() => journey.attach(run.sessionId, run.history()));
+  }
+});
 
-const failures = [
-  ["Q05", "notFound", "Record not found"],
-  ["Q06", 404, "404"],
-  ["Q07", 401, "401"],
-  ["Q08", "timeout", "Failed to query order"],
-  ["Q09", "missing", "Invalid OrderViewRS"],
-  ["Q10", "surname", "Passenger name does not match"],
-] as const;
+test("Q03 changed paid lookup offers baggage", async ({ page, context, baseURL }) => {
+  assert(baseURL, "Set OTA_BASE_URL to the isolated classic test origin");
+  const world = freshWorld();
+  const journey = observe(page, baseURL, world);
+  const run = await inject.start({
+    context,
+    baseURL,
+    targets: { retrieve },
+    handle(ctx) {
+      if (!matchesRequest(ctx, run.sessionId, world)) return ctx.fail("Unexpected " + ctx.operation + " request");
+      return ctx.reply(200, orderView(world, "CHANGED", "PAID"));
+    },
+  });
+  try {
+    await lookup(page, world);
+    const expected = [
+      { operation: "retrieve", attempt: 1, outcome: 200 },
+    ] satisfies ExpectedAttempt<Operation>[];
+    const receipts = await run.verify(expected);
+    assertReceipts(run.sessionId, receipts, expected);
+    await expect(page.locator("#orderStatus")).toHaveText("CHANGED");
+    await expect(page.locator("#paymentInfo .badge")).toHaveText("PAID");
+    await expect(page.locator("#actionButtons button")).toHaveText(["Purchase Baggage"]);
+    expect(await order(world.bookingId)).toMatchObject({
+      confirmation_number: world.confirmation, status: "CHANGED", payment_status: "PAID",
+    });
+  } finally {
+    await run.stop().finally(() => journey.attach(run.sessionId, run.history()));
+  }
+});
 
-for (const [id, effect, message] of failures) {
-  test(`${id} lookup failure ${effect} shows no traveler data`, async ({ page, start }) => {
-    const world = freshWorld("retrieve", effect);
-    const run = await start(world, "lookup");
+test("Q04 confirmed unpaid lookup stays pending", async ({ page, context, baseURL }) => {
+  assert(baseURL, "Set OTA_BASE_URL to the isolated classic test origin");
+  const world = freshWorld();
+  const journey = observe(page, baseURL, world);
+  const run = await inject.start({
+    context,
+    baseURL,
+    targets: { retrieve },
+    handle(ctx) {
+      if (!matchesRequest(ctx, run.sessionId, world)) return ctx.fail("Unexpected " + ctx.operation + " request");
+      return ctx.reply(200, orderView(world, "CONFIRMED", "PENDING"));
+    },
+  });
+  try {
+    await lookup(page, world);
+    const expected = [
+      { operation: "retrieve", attempt: 1, outcome: 200 },
+    ] satisfies ExpectedAttempt<Operation>[];
+    const receipts = await run.verify(expected);
+    assertReceipts(run.sessionId, receipts, expected);
+    await expect(page.locator("#orderStatus")).toHaveText("CONFIRMED");
+    await expect(page.locator("#paymentInfo .badge")).toHaveText("PENDING");
+    expect(await order(world.bookingId)).toMatchObject({
+      confirmation_number: world.confirmation, status: "CONFIRMED", payment_status: "PENDING",
+    });
+  } finally {
+    await run.stop().finally(() => journey.attach(run.sessionId, run.history()));
+  }
+});
+
+test("Q05 record not found rejects lookup without saving an order", async ({ page, context, baseURL }) => {
+  assert(baseURL, "Set OTA_BASE_URL to the isolated classic test origin");
+  const world = freshWorld();
+  const journey = observe(page, baseURL, world);
+  const run = await inject.start({
+    context,
+    baseURL,
+    targets: { retrieve },
+    handle(ctx) {
+      if (!matchesRequest(ctx, run.sessionId, world)) return ctx.fail("Unexpected " + ctx.operation + " request");
+      return ctx.reply(200, ndcError("Record not found"));
+    },
+  });
+  try {
     const response = await lookup(page, world, 400);
+    const expected = [
+      { operation: "retrieve", attempt: 1, outcome: 200 },
+    ] satisfies ExpectedAttempt<Operation>[];
+    const receipts = await run.verify(expected);
+    assertReceipts(run.sessionId, receipts, expected);
     expect(await response.json()).toMatchObject({ error: "Order query failed" });
-    await expect(page.locator(".alert-danger")).toContainText(message);
-    await expect(page.locator("#orderContainer")).toBeHidden();
     expect(await order(world.bookingId)).toBeNull();
-    await verify(run, [["retrieve", outcomeFor(effect)]]);
+    journey.presentation.orderVisible = await page.locator("#orderContainer").isVisible();
+    journey.presentation.alerts = await page.locator(".alert-danger").allTextContents();
+  } finally {
+    await run.stop().finally(() => journey.attach(run.sessionId, run.history()));
+  }
+});
+
+test("Q06 lookup 404 saves no order", async ({ page, context, baseURL }) => {
+  assert(baseURL, "Set OTA_BASE_URL to the isolated classic test origin");
+  const world = freshWorld();
+  const journey = observe(page, baseURL, world);
+  const run = await inject.start({
+    context,
+    baseURL,
+    targets: { retrieve },
+    handle(ctx) {
+      if (!matchesRequest(ctx, run.sessionId, world)) return ctx.fail("Unexpected " + ctx.operation + " request");
+      return ctx.reply(404, { error: "upstream" });
+    },
   });
-}
+  try {
+    const response = await lookup(page, world, 400);
+    const expected = [
+      { operation: "retrieve", attempt: 1, outcome: 404 },
+    ] satisfies ExpectedAttempt<Operation>[];
+    const receipts = await run.verify(expected);
+    assertReceipts(run.sessionId, receipts, expected);
+    expect(await response.json()).toMatchObject({ error: "Order query failed" });
+    expect(await order(world.bookingId)).toBeNull();
+    journey.presentation.orderVisible = await page.locator("#orderContainer").isVisible();
+    journey.presentation.alerts = await page.locator(".alert-danger").allTextContents();
+  } finally {
+    await run.stop().finally(() => journey.attach(run.sessionId, run.history()));
+  }
+});
+
+test("Q07 lookup 401 saves no order", async ({ page, context, baseURL }) => {
+  assert(baseURL, "Set OTA_BASE_URL to the isolated classic test origin");
+  const world = freshWorld();
+  const journey = observe(page, baseURL, world);
+  const run = await inject.start({
+    context,
+    baseURL,
+    targets: { retrieve },
+    handle(ctx) {
+      if (!matchesRequest(ctx, run.sessionId, world)) return ctx.fail("Unexpected " + ctx.operation + " request");
+      return ctx.reply(401, { error: "upstream" });
+    },
+  });
+  try {
+    const response = await lookup(page, world, 400);
+    const expected = [
+      { operation: "retrieve", attempt: 1, outcome: 401 },
+    ] satisfies ExpectedAttempt<Operation>[];
+    const receipts = await run.verify(expected);
+    assertReceipts(run.sessionId, receipts, expected);
+    expect(await response.json()).toMatchObject({ error: "Order query failed" });
+    expect(await order(world.bookingId)).toBeNull();
+    journey.presentation.orderVisible = await page.locator("#orderContainer").isVisible();
+    journey.presentation.alerts = await page.locator(".alert-danger").allTextContents();
+  } finally {
+    await run.stop().finally(() => journey.attach(run.sessionId, run.history()));
+  }
+});
+
+test("Q08 lookup read timeout saves no order", async ({ page, context, baseURL }) => {
+  assert(baseURL, "Set OTA_BASE_URL to the isolated classic test origin");
+  const world = freshWorld();
+  const journey = observe(page, baseURL, world);
+  const run = await inject.start({
+    context,
+    baseURL,
+    targets: { retrieve },
+    handle(ctx) {
+      if (!matchesRequest(ctx, run.sessionId, world)) return ctx.fail("Unexpected " + ctx.operation + " request");
+      return ctx.timeout("read");
+    },
+  });
+  try {
+    const response = await lookup(page, world, 400);
+    const expected = [
+      { operation: "retrieve", attempt: 1, outcome: "timeout" },
+    ] satisfies ExpectedAttempt<Operation>[];
+    const receipts = await run.verify(expected);
+    assertReceipts(run.sessionId, receipts, expected);
+    expect(await response.json()).toMatchObject({ error: "Order query failed" });
+    expect(await order(world.bookingId)).toBeNull();
+    journey.presentation.orderVisible = await page.locator("#orderContainer").isVisible();
+    journey.presentation.alerts = await page.locator(".alert-danger").allTextContents();
+  } finally {
+    await run.stop().finally(() => journey.attach(run.sessionId, run.history()));
+  }
+});
+
+test("Q09 missing order envelope saves no order", async ({ page, context, baseURL }) => {
+  assert(baseURL, "Set OTA_BASE_URL to the isolated classic test origin");
+  const world = freshWorld();
+  const journey = observe(page, baseURL, world);
+  const run = await inject.start({
+    context,
+    baseURL,
+    targets: { retrieve },
+    handle(ctx) {
+      if (!matchesRequest(ctx, run.sessionId, world)) return ctx.fail("Unexpected " + ctx.operation + " request");
+      return ctx.reply(200, {});
+    },
+  });
+  try {
+    const response = await lookup(page, world, 400);
+    const expected = [
+      { operation: "retrieve", attempt: 1, outcome: 200 },
+    ] satisfies ExpectedAttempt<Operation>[];
+    const receipts = await run.verify(expected);
+    assertReceipts(run.sessionId, receipts, expected);
+    expect(await response.json()).toMatchObject({ error: "Order query failed" });
+    expect(await order(world.bookingId)).toBeNull();
+    journey.presentation.orderVisible = await page.locator("#orderContainer").isVisible();
+    journey.presentation.alerts = await page.locator(".alert-danger").allTextContents();
+  } finally {
+    await run.stop().finally(() => journey.attach(run.sessionId, run.history()));
+  }
+});
+
+test("Q10 passenger name mismatch saves no order", async ({ page, context, baseURL }) => {
+  assert(baseURL, "Set OTA_BASE_URL to the isolated classic test origin");
+  const world = freshWorld();
+  const journey = observe(page, baseURL, world);
+  const run = await inject.start({
+    context,
+    baseURL,
+    targets: { retrieve },
+    handle(ctx) {
+      if (!matchesRequest(ctx, run.sessionId, world)) return ctx.fail("Unexpected " + ctx.operation + " request");
+      return ctx.reply(200, ndcError("Passenger name does not match"));
+    },
+  });
+  try {
+    const response = await lookup(page, world, 400, "Wrong");
+    const expected = [
+      { operation: "retrieve", attempt: 1, outcome: 200 },
+    ] satisfies ExpectedAttempt<Operation>[];
+    const receipts = await run.verify(expected);
+    assertReceipts(run.sessionId, receipts, expected);
+    expect(await response.json()).toMatchObject({ error: "Order query failed" });
+    expect(await order(world.bookingId)).toBeNull();
+    journey.presentation.orderVisible = await page.locator("#orderContainer").isVisible();
+    journey.presentation.alerts = await page.locator(".alert-danger").allTextContents();
+  } finally {
+    await run.stop().finally(() => journey.attach(run.sessionId, run.history()));
+  }
+});
