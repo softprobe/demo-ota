@@ -1,5 +1,6 @@
 import { expect, test as base, type Page } from "@playwright/test";
 import { inject, type Delivery, type Run } from "@softprobe/inject/playwright";
+import { order, payments } from "./db";
 import { ALL_TARGETS, handle, type Operation } from "./handle";
 import { shopping } from "./payloads";
 import type { World } from "./world";
@@ -22,7 +23,22 @@ export const test = base.extend<{ start: Start }>({
   start: async ({ page, baseURL }, use, info) => {
     if (!baseURL) throw new Error("Set OTA_BASE_URL to the isolated classic test origin");
     const sessions: Session[] = [];
+    const entries: { action: string; path: string; status: number }[] = [];
+    const pages = new Set<Page>();
+    const scriptErrors: string[] = [];
+    let booking: World | undefined;
     await use(async (world, flow, target = page) => {
+      booking = world;
+      if (!pages.has(target)) {
+        pages.add(target);
+        target.on("pageerror", error => scriptErrors.push(error.message));
+        target.on("response", response => {
+          const { origin, pathname } = new URL(response.url());
+          if (origin === baseURL && pathname.startsWith("/api/flights/") && response.request().method() === "POST") {
+            entries.push({ action: "browser", path: pathname, status: response.status() });
+          }
+        });
+      }
       const operations = FLOW[flow];
       const targets = Object.fromEntries(operations.map(name => [name, ALL_TARGETS[name]]));
       let owner: string | undefined;
@@ -39,17 +55,38 @@ export const test = base.extend<{ start: Start }>({
       owner = run.sessionId;
       sessions.push(run);
       expect(owner).toMatch(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
-      return run;
+      return {
+        ...run,
+        async post(path, json) {
+          const response = await run.post(path, json);
+          entries.push({ action: "api", path, status: response.status });
+          return response;
+        },
+      };
     });
     const results = await Promise.allSettled(sessions.map(async (run, index) => {
       try {
         await info.attach(`delivery-${index}`, {
-          body: JSON.stringify(run.history()), contentType: "application/json",
+          body: JSON.stringify({ owner: run.sessionId, receipts: run.history() }), contentType: "application/json",
         });
       } finally {
         await run.stop();
       }
     }));
+    if (booking) {
+      const row = await order(booking.bookingId);
+      const charges = await payments(booking.bookingId);
+      const database = {
+        order: row && { status: row.status, payment: row.payment_status, flight: row.flight_id, fare: row.fare_id },
+        payments: charges.map(({ status, amount, currency, payment_method }) => ({ status, amount, currency, payment_method })),
+      };
+      await info.attach("journey", {
+        body: JSON.stringify({ entries, database, scriptErrors }), contentType: "application/json",
+      });
+      if (booking.target === "authorize" && booking.effect === 402) {
+        await info.attach("pending", { body: booking.bookingId, contentType: "text/plain" });
+      }
+    }
     const errors = results.filter(result => result.status === "rejected");
     if (errors.length) throw new AggregateError(errors.map(error => error.reason), "Injection teardown failed");
   },

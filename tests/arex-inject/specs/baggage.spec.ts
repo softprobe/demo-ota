@@ -14,14 +14,28 @@ for (const [id, effect, total] of successes) {
     const run = await start(world, "baggage");
     await lookup(page, world);
     const response = await buyBag(page, world, 200);
-    expect(await response.json()).toMatchObject({
+    await verify(run, [["retrieve", 200], ["services", 200], ["baggage", 200]]);
+    const receipt = await response.json();
+    await test.info().attach("baggage", {
+      body: JSON.stringify({
+        itemCount: receipt.baggageItems?.length ?? 0,
+        expectedQuantity: world.bags, expectedType: world.baggageType, status: receipt.status, total: receipt.totalAmount,
+      }), contentType: "application/json",
+    });
+    expect.soft(receipt).toMatchObject({
       bookingId: world.bookingId, status: "SUCCESS", totalAmount: total, currency: "USD",
       baggageItems: [{ quantity: world.bags, description: world.baggageType, totalPrice: total }],
     });
-    await expect(page.locator("#resultModalTitle")).toHaveText("Baggage Purchase Successful");
-    await expect(page.locator("#resultModalBody li")).toContainText(world.baggageType);
-    await expect(page.locator("#resultModalBody")).toContainText("Total Amount: USD " + total);
-    await verify(run, [["retrieve", 200], ["services", 200], ["baggage", 200]]);
+    await Promise.all([
+      expect.soft(page.locator("#resultModalTitle")).toHaveText("Baggage Purchase Successful"),
+      expect.soft(page.locator("#resultModalBody li")).toContainText(world.baggageType),
+      expect.soft(page.locator("#resultModalBody")).toContainText("Total Amount: USD " + total),
+    ]);
+    await test.info().attach("modal", {
+      body: JSON.stringify({ title: await page.locator("#resultModalTitle").textContent(),
+        rows: await page.locator("#resultModalBody li").count() }),
+      contentType: "application/json",
+    });
   });
 }
 
@@ -43,7 +57,7 @@ for (const [id, target, effect] of failures) {
     } else {
       expect(await response.json()).toMatchObject({ error: "Baggage purchase failed" });
     }
-    await expect(page.locator("#resultModalBody li")).toHaveCount(0);
+    await expect.soft(page.locator("#resultModalBody li")).toHaveCount(0);
     await verify(run, target === "services"
       ? [["retrieve", 200], ["services", outcomeFor(effect)]]
       : [["retrieve", 200], ["services", 200], ["baggage", outcomeFor(effect)]]);

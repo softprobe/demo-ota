@@ -6,13 +6,18 @@ import { freshWorld } from "../src/world";
 
 // This request fixture has no association with either browser's injection scope.
 async function independentSearch(request: APIRequestContext, date: string, headers = {}) {
-  return request.post("/api/flights/search", {
+  const response = await request.post("/api/flights/search", {
     headers, maxRedirects: 0,
     data: {
       fromCity: "LHR", toCity: "CDG", departureDate: date, tripType: "ONE_WAY",
       cabinClass: "ECONOMY", passengerInfo: { adults: 1, children: 0, infants: 0 },
     },
   });
+  await test.info().attach("independent", {
+    body: JSON.stringify({ action: Object.keys(headers).length ? "foreign-api" : "unbound-api", path: "/api/flights/search", status: response.status() }),
+    contentType: "application/json",
+  });
+  return response;
 }
 
 test("X01 concurrent owners and unbound traffic remain separate", async ({ page, browser, request, start, baseURL }) => {

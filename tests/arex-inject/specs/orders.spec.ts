@@ -45,10 +45,10 @@ for (const [id, effect, message] of failures) {
     const world = freshWorld("retrieve", effect);
     const run = await start(world, "lookup");
     const response = await lookup(page, world, 400);
-    expect(await response.json()).toMatchObject({ error: "Order query failed" });
-    await expect(page.locator(".alert-danger")).toContainText(message);
-    await expect(page.locator("#orderContainer")).toBeHidden();
-    expect(await order(world.bookingId)).toBeNull();
     await verify(run, [["retrieve", outcomeFor(effect)]]);
+    expect(await order(world.bookingId)).toBeNull();
+    expect(await response.json()).toMatchObject({ error: "Order query failed" });
+    await expect(page.locator("#orderContainer")).toBeHidden();
+    await expect(page.locator(".alert-danger")).toContainText(message);
   });
 }

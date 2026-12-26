@@ -52,9 +52,9 @@ test("S05 empty inventory renders zero flights", async ({ page, start }) => {
   await page.waitForURL("**/list.html");
   const results = await page.evaluate(() => sessionStorage.getItem("searchResults"));
   expect(JSON.parse(results ?? "null")).toMatchObject({ flights: [] });
-  expect(errors).toEqual([]);
-  await expect(page.locator("#resultCount")).toHaveText("0 results");
   await verify(run, [["search", 200]]);
+  await expect.soft(page.locator("#resultCount")).toHaveText("0 results");
+  expect(errors).toEqual([]);
 });
 
 const failures = [
