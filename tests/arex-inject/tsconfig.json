@@ -5,12 +5,12 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "noEmit": true,
-    "skipLibCheck": true,
-    "types": ["node"],
-    "baseUrl": ".",
-    "paths": {
-      "@softprobe/inject/playwright": ["./inject.d.ts"]
-    }
+    "types": [
+      "node"
+    ],
+    "noUnusedLocals": true
   },
-  "include": ["**/*.ts"]
+  "include": [
+    "**/*.ts"
+  ]
 }

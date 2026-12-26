@@ -2,6 +2,7 @@ import pg from "pg";
 
 export type OrderRow = {
   status: string;
+  confirmation_number: string;
   payment_status: string;
   flight_id: string | null;
   fare_id: string | null;
@@ -22,19 +23,20 @@ async function withClient<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> 
 export async function order(bookingId: string): Promise<OrderRow | null> {
   return withClient(async (client) => {
     const result = await client.query<OrderRow>(
-      "SELECT status, payment_status, flight_id, fare_id FROM ota_orders WHERE booking_id = $1",
+      "SELECT status, confirmation_number, payment_status, flight_id, fare_id FROM ota_orders WHERE booking_id = $1",
       [bookingId],
     );
     return result.rows[0] ?? null;
   });
 }
 
-export async function paymentCount(bookingId: string): Promise<number> {
-  return withClient(async (client) => {
-    const result = await client.query<{ count: string }>(
-      "SELECT count(*)::text AS count FROM ota_payments WHERE booking_id = $1",
+export async function payments(bookingId: string) {
+  return withClient(async client => {
+    const result = await client.query(
+      `SELECT payment_id, transaction_id, authorization_id, status, payment_method, amount::text, currency
+         FROM ota_payments WHERE booking_id = $1`,
       [bookingId],
     );
-    return Number(result.rows[0]?.count ?? "0");
+    return result.rows;
   });
 }

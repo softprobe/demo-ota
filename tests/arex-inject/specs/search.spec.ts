@@ -1,128 +1,95 @@
-import { expect, test } from "@playwright/test";
-import { expectSearchAlert, openDetail, search } from "../src/browser";
+import { expect } from "@playwright/test";
+import { openDetail, search } from "../src/browser";
 import { outcomeFor } from "../src/handle";
-import { expectOps, start } from "../src/run";
-import { freshWorld, type Effect } from "../src/world";
+import { test, verify } from "../src/run";
+import { freshWorld } from "../src/world";
 
-const failures: Array<[string, Effect]> = [
+test("S01 normal search shows DA100 and USD108", async ({ page, start }) => {
+  const world = freshWorld("search", "normal");
+  const run = await start(world, "search");
+  await search(page, world);
+  await expect(page.locator("#flightList .flight-card")).toHaveCount(1);
+  await expect(page.locator("#flightList")).toContainText("DA100");
+  await openDetail(page);
+  await expect(page.locator("#flightOptions .h3")).toHaveText("USD108");
+  await verify(run, [["search", 200]]);
+});
+
+test("S02 two flights show distinct numbers", async ({ page, start }) => {
+  const world = freshWorld("search", "twoFlights");
+  const run = await start(world, "search");
+  await search(page, world);
+  await expect(page.locator("#flightList .flight-card")).toHaveCount(2);
+  await expect(page.locator("#flightList .flight-card")).toContainText(["DA100", "DA200"]);
+  await verify(run, [["search", 200]]);
+});
+
+test("S03 Standard and Flex have different totals", async ({ page, start }) => {
+  const world = freshWorld("search", "twoFares");
+  const run = await start(world, "search");
+  await search(page, world);
+  await openDetail(page);
+  const fares = page.locator("#flightOptions .fare-option");
+  await expect(fares).toContainText(["Standard", "Flex"]);
+  await expect(fares.locator(".h3")).toHaveText(["USD108", "USD162"]);
+  await verify(run, [["search", 200]]);
+});
+
+test("S04 calendar highlights the departure date", async ({ page, start }) => {
+  const world = freshWorld("search", "calendar");
+  const run = await start(world, "search");
+  await search(page, world);
+  await expect(page.locator("#dateNavigation .date-item.selected")).toContainText(world.date);
+  await verify(run, [["search", 200]]);
+});
+
+test("S05 empty inventory renders zero flights", async ({ page, start }) => {
+  const world = freshWorld("search", "empty");
+  const run = await start(world, "search");
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await search(page, world);
+  await page.waitForURL("**/list.html");
+  const results = await page.evaluate(() => sessionStorage.getItem("searchResults"));
+  expect(JSON.parse(results ?? "null")).toMatchObject({ flights: [] });
+  expect(errors).toEqual([]);
+  await expect(page.locator("#resultCount")).toHaveText("0 results");
+  await verify(run, [["search", 200]]);
+});
+
+const failures = [
   ["S06", 401], ["S07", 403], ["S08", 429], ["S09", 503], ["S10", "timeout"],
   ["S11", "badJson"], ["S12", "missing"], ["S13", "soldOut"],
-];
-
-test("S01 normal search shows DA100 and USD108", async ({ page }) => {
-  const world = freshWorld("search", "normal");
-  const run = await start(page, world, "search");
-  try {
-    await search(page);
-    await expect(page.getByText("DA100")).toBeVisible();
-    await openDetail(page);
-    await expect(page.getByText("USD108")).toBeVisible();
-    await run.verify(expectOps([["search", 200]]));
-  } finally {
-    await run.stop();
-  }
-});
-
-test("S02 two flights show distinct numbers", async ({ page }) => {
-  const world = freshWorld("search", "twoFlights");
-  const run = await start(page, world, "search");
-  try {
-    await search(page);
-    await expect(page.getByText("DA100")).toBeVisible();
-    await expect(page.getByText("DA200")).toBeVisible();
-    await run.verify(expectOps([["search", 200]]));
-  } finally {
-    await run.stop();
-  }
-});
-
-test("S03 two fares show Standard and Flex", async ({ page }) => {
-  const world = freshWorld("search", "twoFares");
-  const run = await start(page, world, "search");
-  try {
-    await search(page);
-    await openDetail(page);
-    await expect(page.getByText("Standard")).toBeVisible();
-    await expect(page.getByText("Flex")).toBeVisible();
-    await run.verify(expectOps([["search", 200]]));
-  } finally {
-    await run.stop();
-  }
-});
-
-test("S04 calendar shows the selected departure date", async ({ page }) => {
-  const world = freshWorld("search", "calendar");
-  const run = await start(page, world, "search");
-  try {
-    await search(page);
-    await expect(page.locator("#dateNavigation")).toContainText(world.date);
-    await run.verify(expectOps([["search", 200]]));
-  } finally {
-    await run.stop();
-  }
-});
-
-test("S05 empty inventory renders zero flights", async ({ page }) => {
-  const world = freshWorld("search", "empty");
-  const run = await start(page, world, "search");
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  try {
-    await search(page);
-    await page.waitForURL("**/list.html");
-    await expect(page.locator("#resultCount")).toHaveText("0 results");
-    expect(errors).toEqual([]);
-    await run.verify(expectOps([["search", 200]]));
-  } finally {
-    await run.stop();
-  }
-});
+] as const;
 
 for (const [id, effect] of failures) {
-  test(`${id} search failure stays on the form`, async ({ page }) => {
+  test(`${id} search failure ${effect} keeps the form available`, async ({ page, start }) => {
     const world = freshWorld("search", effect);
-    const run = await start(page, world, "search");
-    try {
-      const dialog = page.waitForEvent("dialog");
-      await search(page);
-      expect((await dialog).message()).toContain("Search failed");
-      await expect(page).toHaveURL(/\/$|index\.html/);
-      await run.verify(expectOps([["search", outcomeFor(effect)]]));
-    } finally {
-      await run.stop();
-    }
+    const run = await start(world, "search");
+    const response = await search(page, world, 400);
+    const failure = await response.json();
+    expect(failure.error).toBe("Flight search failed");
+    if (effect === "soldOut") expect(failure.message).toContain("Sold out");
+    if (effect === "missing") expect(failure.message).toContain("Invalid AirShoppingRS");
+    await expect(page.locator("#searchForm")).toBeVisible();
+    await verify(run, [["search", outcomeFor(effect)]]);
   });
 }
 
-test("S14 retry succeeds on a second search", async ({ page }) => {
+test("S14 second search succeeds in a fresh trace", async ({ page, start }) => {
   const world = freshWorld("search", "retry");
-  const run = await start(page, world, "search");
-  try {
-    const dialog = page.waitForEvent("dialog");
-    await search(page);
-    await dialog;
-    await search(page);
-    await expect(page.getByText("DA100")).toBeVisible();
-    const history = run.history();
-    expect(history.map((item) => item.traceId).filter((id, index, all) => all.indexOf(id) === index)).toHaveLength(2);
-    await run.verify([
-      { operation: "search", outcome: 503, attempt: 1 },
-      { operation: "search", outcome: 200, attempt: 2 },
-    ]);
-  } finally {
-    await run.stop();
-  }
+  const run = await start(world, "search");
+  await search(page, world, 400);
+  await search(page, world);
+  await expect(page.locator("#flightList")).toContainText("DA100");
+  await verify(run, [["search", 503], ["search", 200]]);
 });
 
-test("S15 edited sample fare becomes USD162 after tax", async ({ page }) => {
+test("S15 editing a copy of the USD100 sample yields USD162 after tax", async ({ page, start }) => {
   const world = freshWorld("search", "sample");
-  const run = await start(page, world, "search");
-  try {
-    await search(page);
-    await openDetail(page);
-    await expect(page.getByText("USD162")).toBeVisible();
-    await run.verify(expectOps([["search", 200]]));
-  } finally {
-    await run.stop();
-  }
+  const run = await start(world, "search");
+  await search(page, world);
+  await openDetail(page);
+  await expect(page.locator("#flightOptions .h3")).toHaveText("USD162");
+  await verify(run, [["search", 200]]);
 });

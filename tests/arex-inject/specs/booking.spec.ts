@@ -1,79 +1,50 @@
-import { expect, test } from "@playwright/test";
-import { book, openDetail, search } from "../src/browser";
-import { order } from "../src/db";
+import { expect } from "@playwright/test";
+import { book } from "../src/browser";
+import { order, payments } from "../src/db";
 import { outcomeFor } from "../src/handle";
-import { expectOps, start } from "../src/run";
-import { freshWorld, type Effect } from "../src/world";
+import { test, verify } from "../src/run";
+import { freshWorld } from "../src/world";
 
-async function reachBooking(page: import("@playwright/test").Page): Promise<void> {
-  await search(page);
-  await openDetail(page);
-  await book(page);
-}
-
-test("B01 booking reaches payment with a pending order", async ({ page }) => {
+test("B01 booking reaches payment with a pending order", async ({ page, start }) => {
   const world = freshWorld("create", "normal");
-  const run = await start(page, world, "book");
-  try {
-    await reachBooking(page);
-    await page.waitForURL("**/payment.html");
-    await expect(page.getByText(world.confirmation)).toBeVisible();
-    await expect(page.getByText("USD108")).toBeVisible();
-    expect(await order(world.bookingId)).toMatchObject({ payment_status: "PENDING" });
-    await run.verify(expectOps([["search", 200], ["price", 200], ["create", 200], ["booked", 200]]));
-  } finally {
-    await run.stop();
-  }
+  const run = await start(world, "book");
+  await book(page, world);
+  expect(await order(world.bookingId)).toMatchObject({
+    payment_status: "PENDING", confirmation_number: world.confirmation,
+    flight_id: "offer-DA100", fare_id: "fare-standard",
+  });
+  await verify(run, [["search", 200], ["price", 200], ["create", 200], ["booked", 200]]);
 });
 
-const beforeCreate: Array<[string, string, Effect, Array<"search" | "price" | "create">]> = [
-  ["B02", "price", "timeout", ["search", "price"]],
-  ["B03", "price", "badJson", ["search", "price"]],
-  ["B04", "price", "nullJson", ["search", "price"]],
-  ["B05", "create", "expired", ["search", "price", "create"]],
-  ["B06", "create", "missing", ["search", "price", "create"]],
-  ["B07", "create", "badJson", ["search", "price", "create"]],
-  ["B08", "create", "timeout", ["search", "price", "create"]],
-  ["B09", "create", "invalidAmount", ["search", "price", "create"]],
-];
+const failures = [
+  ["B02", "price", "timeout"], ["B03", "price", "badJson"], ["B04", "price", "nullJson"],
+  ["B05", "create", "expired"], ["B06", "create", "missing"], ["B07", "create", "badJson"],
+  ["B08", "create", "timeout"], ["B09", "create", "invalidAmount"],
+  ["B10", "booked", 401], ["B11", "booked", 503], ["B12", "booked", "undelivered"],
+  ["B13", "booked", "timeout"], ["B14", "booked", "badJson"],
+] as const;
 
-for (const [id, target, effect, ops] of beforeCreate) {
-  test(`${id} failed booking writes no order`, async ({ page }) => {
-    const world = freshWorld(target, effect);
-    const run = await start(page, world, "book");
-    try {
-      const dialog = page.waitForEvent("dialog");
-      await reachBooking(page);
-      expect((await dialog).message()).toContain("Booking failed");
-      expect(await order(world.bookingId)).toBeNull();
-      await run.verify(ops.map((operation) => ({
-        operation,
-        outcome: operation === target ? outcomeFor(effect) : 200,
-      })));
-    } finally {
-      await run.stop();
-    }
-  });
-}
-
-const afterWrite: Array<[string, Effect]> = [
-  ["B10", 401], ["B11", 503], ["B12", "undelivered"], ["B13", "timeout"], ["B14", "badJson"],
-];
-
-for (const [id, effect] of afterWrite) {
-  test(`${id} notification failure keeps the pending order`, async ({ page }) => {
-    const world = freshWorld("booked", effect);
-    const run = await start(page, world, "book");
-    try {
-      const dialog = page.waitForEvent("dialog");
-      await reachBooking(page);
-      expect((await dialog).message()).toContain("Booking failed");
-      expect(await order(world.bookingId)).toMatchObject({ payment_status: "PENDING" });
-      await run.verify(expectOps([
-        ["search", 200], ["price", 200], ["create", 200], ["booked", outcomeFor(effect)],
-      ]));
-    } finally {
-      await run.stop();
-    }
-  });
+for (const [id, target, effect] of failures) {
+  test(`${id} ${target} failure ${effect} ${target === "booked" ? "keeps a pending order" : "writes no order"}`,
+    async ({ page, start }) => {
+      const world = freshWorld(target, effect);
+      const run = await start(world, "book");
+      const response = await book(page, world, 400);
+      const failure = await response.json();
+      expect(failure.error).toBe("Flight booking failed");
+      if (effect === "expired") expect(failure.message).toContain("Offer expired");
+      if (effect === "missing") expect(failure.message).toContain("Invalid OrderViewRS");
+      const row = await order(world.bookingId);
+      expect(await payments(world.bookingId)).toEqual([]);
+      const outcome = outcomeFor(effect);
+      if (target === "booked") {
+        expect(row).toMatchObject({ payment_status: "PENDING", confirmation_number: world.confirmation });
+        await verify(run, [["search", 200], ["price", 200], ["create", 200], ["booked", outcome]]);
+      } else {
+        expect(row).toBeNull();
+        await verify(run, target === "price"
+          ? [["search", 200], ["price", outcome]]
+          : [["search", 200], ["price", 200], ["create", outcome]]);
+      }
+    });
 }

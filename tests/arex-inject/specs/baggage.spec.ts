@@ -1,66 +1,51 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 import { buyBag, lookup } from "../src/browser";
 import { outcomeFor } from "../src/handle";
-import { expectOps, start } from "../src/run";
-import { freshWorld, type Effect } from "../src/world";
+import { test, verify } from "../src/run";
+import { freshWorld } from "../src/world";
 
-const successes: Array<[string, Effect, string]> = [
-  ["G01", "normal", "USD 35"],
-  ["G02", "double", "USD 70"],
-  ["G03", "sports", "USD 150"],
-];
+const successes = [
+  ["G01", "normal", 35], ["G02", "double", 70], ["G03", "sports", 150],
+] as const;
 
 for (const [id, effect, total] of successes) {
-  test(`${id} baggage purchase shows the item and total`, async ({ page }) => {
+  test(`${id} ${effect} baggage receipt shows the item and USD ${total}`, async ({ page, start }) => {
     const world = freshWorld("baggage", effect);
-    const run = await start(page, world, "baggage");
-    try {
-      await lookup(page, world);
-      await buyBag(page, world);
-      await expect(page.getByText("Baggage Purchase Successful")).toBeVisible();
-      await expect(page.getByText(total)).toBeVisible();
-      await run.verify(expectOps([["retrieve", 200], ["services", 200], ["baggage", 200]]));
-    } finally {
-      await run.stop();
-    }
+    const run = await start(world, "baggage");
+    await lookup(page, world);
+    const response = await buyBag(page, world, 200);
+    expect(await response.json()).toMatchObject({
+      bookingId: world.bookingId, status: "SUCCESS", totalAmount: total, currency: "USD",
+      baggageItems: [{ quantity: world.bags, description: world.baggageType, totalPrice: total }],
+    });
+    await expect(page.locator("#resultModalTitle")).toHaveText("Baggage Purchase Successful");
+    await expect(page.locator("#resultModalBody li")).toContainText(world.baggageType);
+    await expect(page.locator("#resultModalBody")).toContainText("Total Amount: USD " + total);
+    await verify(run, [["retrieve", 200], ["services", 200], ["baggage", 200]]);
   });
 }
 
-test("G04 unsupported bag shows the business rejection", async ({ page }) => {
-  const world = freshWorld("baggage", "denied");
-  const run = await start(page, world, "baggage");
-  try {
-    await lookup(page, world);
-    await buyBag(page, world);
-    await expect(page.getByText("Unsupported bag")).toBeVisible();
-    await run.verify(expectOps([["retrieve", 200], ["services", 200], ["baggage", 200]]));
-  } finally {
-    await run.stop();
-  }
-});
+const failures = [
+  ["G04", "baggage", "denied"], ["G05", "services", "timeout"], ["G06", "services", "badJson"],
+  ["G07", "baggage", "timeout"], ["G08", "baggage", "badJson"], ["G09", "baggage", "invalidAmount"],
+] as const;
 
-const baggageFailures: Array<[string, string, Effect]> = [
-  ["G05", "services", "timeout"],
-  ["G06", "services", "badJson"],
-  ["G07", "baggage", "timeout"],
-  ["G08", "baggage", "badJson"],
-  ["G09", "baggage", "invalidAmount"],
-];
-
-for (const [id, target, effect] of baggageFailures) {
-  test(`${id} baggage failure shows no purchase receipt`, async ({ page }) => {
+for (const [id, target, effect] of failures) {
+  test(`${id} ${target} failure ${effect} shows no purchase receipt`, async ({ page, start }) => {
     const world = freshWorld(target, effect);
-    const run = await start(page, world, "baggage");
-    try {
-      await lookup(page, world);
-      await buyBag(page, world);
-      await expect(page.getByText("Baggage Purchase Successful")).toHaveCount(0);
-      const expected = target === "services"
-        ? expectOps([["retrieve", 200], ["services", outcomeFor(effect)]])
-        : expectOps([["retrieve", 200], ["services", 200], ["baggage", outcomeFor(effect)]]);
-      await run.verify(expected);
-    } finally {
-      await run.stop();
+    const run = await start(world, "baggage");
+    await lookup(page, world);
+    const response = await buyBag(page, world, effect === "denied" ? 200 : 400);
+    await expect(page.locator("#resultModalTitle")).toHaveText("Baggage Purchase Failed");
+    if (effect === "denied") {
+      expect(await response.json()).toMatchObject({ status: "FAILED", failureReason: "Unsupported bag" });
+      await expect(page.locator("#resultModalBody")).toContainText("Unsupported bag");
+    } else {
+      expect(await response.json()).toMatchObject({ error: "Baggage purchase failed" });
     }
+    await expect(page.locator("#resultModalBody li")).toHaveCount(0);
+    await verify(run, target === "services"
+      ? [["retrieve", 200], ["services", outcomeFor(effect)]]
+      : [["retrieve", 200], ["services", 200], ["baggage", outcomeFor(effect)]]);
   });
 }

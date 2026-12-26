@@ -1,3 +1,4 @@
+import type { Operation } from "./handle";
 import { randomBytes } from "node:crypto";
 
 export type Effect =
@@ -44,7 +45,7 @@ export type World = {
   bookingId: string;
   confirmation: string;
   date: string;
-  target: string;
+  target: Operation;
   effect: Effect;
   paymentMethod: "CREDIT_CARD" | "ALIPAY" | "WECHAT";
   bags: number;
@@ -57,11 +58,11 @@ export function tomorrow(): string {
   return date.toISOString().slice(0, 10);
 }
 
-export function freshWorld(target: string, effect: Effect): World {
-  const token = randomBytes(4).toString("hex");
+export function freshWorld(target: Operation, effect: Effect): World {
+  const token = randomBytes(12).toString("hex");
   return {
     bookingId: `bk-${token}`,
-    confirmation: `PNR${token.slice(0, 4).toUpperCase()}`,
+    confirmation: `PNR${token.toUpperCase()}`,
     date: tomorrow(),
     target,
     effect,
@@ -71,7 +72,5 @@ export function freshWorld(target: string, effect: Effect): World {
   };
 }
 
-export const BASE_URL = process.env.OTA_BASE_URL ?? "http://127.0.0.1:8080";
-export const TAXED = "108";
 export const LAST_NAME = "Chen";
 export const EMAIL = "traveler@example.test";

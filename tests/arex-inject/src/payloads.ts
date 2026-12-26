@@ -9,7 +9,7 @@ function fare(id: string, brand: string, value: string): Json {
   };
 }
 
-function offer(world: World, flight: string, fares: Json[], price: string): Json {
+function offer(world: World, flight: string, fares: Json[]): Json {
   return {
     Offer: {
       OfferID: `offer-${flight}`,
@@ -19,26 +19,26 @@ function offer(world: World, flight: string, fares: Json[], price: string): Json
         Departure: { IATA_LocationCode: "LHR", CityName: "London", DateTime: `${world.date}T08:00:00` },
         Arrival: { IATA_LocationCode: "CDG", CityName: "Paris", DateTime: `${world.date}T10:15:00` },
       },
-      OfferItem: fares.length ? fares : [fare("fare-standard", "Standard", price)],
+      OfferItem: fares,
     },
   };
 }
 
-export function shopping(world: World, price = "100"): Json {
-  const offers: Json[] = [offer(world, "DA100", [fare("fare-standard", "Standard", price)], price)];
-  if (world.effect === "twoFlights") offers.push(offer(world, "DA200", [fare("fare-second", "Standard", "120")], "120"));
+export function shopping(world: World): Json {
+  const offers: Json[] = [offer(world, "DA100", [fare("fare-standard", "Standard", "100")])];
+  if (world.effect === "twoFlights" || world.target === "change") offers.push(offer(world, "DA200", [fare("fare-second", "Standard", "120")]));
   if (world.effect === "twoFares") {
-    offers[0] = offer(world, "DA100", [fare("fare-standard", "Standard", "100"), fare("fare-flex", "Flex", "150")], "100");
+    offers[0] = offer(world, "DA100", [fare("fare-standard", "Standard", "100"), fare("fare-flex", "Flex", "150")]);
   }
   if (world.effect === "empty") return { IATA_AirShoppingRS: { Response: { OffersGroup: { CarrierOffers: [] } } } };
   const response: Record<string, Json> = { OffersGroup: { CarrierOffers: offers } };
   if (world.effect === "calendar") {
-    response.DataLists = { Summary: { totalResults: 1, datePrices: [{ date: world.date, minPrice: "108", selected: true }] } };
+    response.DataLists = { Summary: { totalResults: 1, datePrices: [{ date: world.date, minPrice: "100", selected: true }] } };
   }
   return { IATA_AirShoppingRS: { Response: response } };
 }
 
-export function orderView(world: World, status: string, paymentStatus: string): Json {
+export function orderView(world: World, status: string, paymentStatus: string) {
   return {
     IATA_OrderViewRS: {
       Response: {
@@ -91,7 +91,7 @@ export function payment(world: World, status: string, amount: string): Json {
   };
 }
 
-export function refund(world: World, status: string, amount: string): Json {
+export function refund(world: World, status: string, amount: string, reason = "Fare is non-refundable"): Json {
   return {
     IATA_OrderViewRS: {
       Response: {
@@ -105,7 +105,7 @@ export function refund(world: World, status: string, amount: string): Json {
           netRefundAmount: amount,
           currency: "USD",
           message: status === "SUCCESS" ? "Refund accepted" : "Refund refused",
-          failureReason: status === "SUCCESS" ? null : "Fare is non-refundable",
+          failureReason: status === "SUCCESS" ? null : reason,
         },
       },
     },
