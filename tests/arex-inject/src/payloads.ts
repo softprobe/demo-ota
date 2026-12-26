@@ -24,15 +24,21 @@ function offer(world: World, flight: string, fares: Json[]): Json {
   };
 }
 
-export function shopping(world: World): Json {
-  const offers: Json[] = [offer(world, "DA100", [fare("fare-standard", "Standard", "100")])];
-  if (world.effect === "twoFlights" || world.target === "change") offers.push(offer(world, "DA200", [fare("fare-second", "Standard", "120")]));
-  if (world.effect === "twoFares") {
-    offers[0] = offer(world, "DA100", [fare("fare-standard", "Standard", "100"), fare("fare-flex", "Flex", "150")]);
-  }
-  if (world.effect === "empty") return { IATA_AirShoppingRS: { Response: { OffersGroup: { CarrierOffers: [] } } } };
+export const pricedOffer = { IATA_OfferPriceRS: { Response: { PricedOffer: { OfferID: "offer-DA100" } } } };
+
+export function authorization(world: World): Json {
+  return {
+    authorizationId: `auth-${world.bookingId}`, status: "AUTHORIZED", bookingId: world.bookingId, amount: 108, currency: "USD",
+  };
+}
+
+export function shopping(world: World, options: { secondFlight?: boolean; flexFare?: boolean; calendar?: boolean } = {}): Json {
+  const fares = [fare("fare-standard", "Standard", "100")];
+  if (options.flexFare) fares.push(fare("fare-flex", "Flex", "150"));
+  const offers = [offer(world, "DA100", fares)];
+  if (options.secondFlight) offers.push(offer(world, "DA200", [fare("fare-second", "Standard", "120")]));
   const response: Record<string, Json> = { OffersGroup: { CarrierOffers: offers } };
-  if (world.effect === "calendar") {
+  if (options.calendar) {
     response.DataLists = { Summary: { totalResults: 1, datePrices: [{ date: world.date, minPrice: "100", selected: true }] } };
   }
   return { IATA_AirShoppingRS: { Response: response } };
