@@ -133,13 +133,12 @@ test("S05 empty inventory returns zero flights", async ({ page, context, baseURL
     },
   });
   try {
-    const response = await searchFlights(page, world);
+    await searchFlights(page, world, 200);
     const expected = [
       { operation: "search", attempt: 1, outcome: 200 },
     ] satisfies ExpectedAttempt<Operation>[];
     const receipts = await run.verify(expected);
     assertReceipts(run.sessionId, receipts, expected);
-    expect(await response.json()).toMatchObject({ flights: [] });
     await page.waitForURL("**/list.html");
     const results = await page.evaluate(() => sessionStorage.getItem("searchResults"));
     expect(JSON.parse(results ?? "null")).toMatchObject({ flights: [] });
