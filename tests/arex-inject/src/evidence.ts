@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import type { Delivery, ExpectedAttempt } from "@softprobe/inject/playwright";
+import type { Delivery, ExpectedAttempt } from "@softprobe/injection/playwright";
 import { order, payments } from "./db";
 import { ALL_TARGETS, type Operation } from "./targets";
 import type { World } from "./world";

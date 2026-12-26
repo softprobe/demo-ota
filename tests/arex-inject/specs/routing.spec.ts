@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { expect, test, type APIRequestContext } from "@playwright/test";
-import { inject, type ExpectedAttempt } from "@softprobe/inject/playwright";
+import { inject, type ExpectedAttempt } from "@softprobe/injection/playwright";
 import { search as searchFlights } from "../src/browser";
 import { assertReceipts, observe } from "../src/evidence";
 import { shopping } from "../src/payloads";

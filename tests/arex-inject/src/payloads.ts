@@ -1,4 +1,4 @@
-import type { Json } from "@softprobe/inject/playwright";
+import type { Json } from "@softprobe/injection/playwright";
 import type { World } from "./world";
 
 function fare(id: string, brand: string, value: string): Json {

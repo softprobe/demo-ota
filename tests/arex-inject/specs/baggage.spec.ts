@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { expect, test, type Page } from "@playwright/test";
-import { inject, type ExpectedAttempt } from "@softprobe/inject/playwright";
+import { inject, type ExpectedAttempt } from "@softprobe/injection/playwright";
 import { buyBag, lookup } from "../src/browser";
 import { assertReceipts, observe } from "../src/evidence";
 import { baggage as baggageResult, orderView } from "../src/payloads";

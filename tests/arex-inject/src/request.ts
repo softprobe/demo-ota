@@ -1,4 +1,4 @@
-import type { Context as Invocation } from "@softprobe/inject/playwright";
+import type { Context as Invocation } from "@softprobe/injection/playwright";
 import { ALL_TARGETS, type Operation } from "./targets";
 import type { World } from "./world";
 
