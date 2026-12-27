@@ -19,7 +19,7 @@ async function independentSearch(request: APIRequestContext, date: string, heade
     },
   });
   await test.info().attach("independent", {
-    body: JSON.stringify({ action: Object.keys(headers).length ? "foreign-api" : "unbound-api", path: "/api/flights/search", status: response.status() }),
+    body: JSON.stringify({ action: Object.keys(headers).length ? "unmarked-api" : "unbound-api", path: "/api/flights/search", status: response.status() }),
     contentType: "application/json",
   });
   return response;
@@ -65,6 +65,7 @@ test("X01 concurrent owners and unbound traffic remain separate", async ({ page,
         assertReceipts(run.sessionId, a, expected);
         assertReceipts(second.sessionId, b, peerExpected);
         expect(a[0].traceId).not.toBe(b[0].traceId);
+        expect(a[0].replayId).not.toBe(b[0].replayId);
         await expect(page.locator("#flightList")).toContainText("DA100");
         await expect(other.locator("#searchForm")).toBeVisible();
         expect(baseline.status()).toBe(200);
@@ -80,32 +81,37 @@ test("X01 concurrent owners and unbound traffic remain separate", async ({ page,
   }
 });
 
-test("X02 session baggage with an unadmitted trace cannot consume attempt one", async ({ page, context, request, baseURL }) => {
+test("X02 session baggage without replay context reaches the provider and preserves attempt one", async ({ page, context, request, baseURL }) => {
   assert(baseURL, "Set OTA_BASE_URL to the isolated classic test origin");
   const world = freshWorld();
   const journey = observe(page, baseURL, world);
+  let callbacks = 0;
   const run = await inject.start({
     context,
     baseURL,
     targets: { search },
     handle(ctx) {
+      callbacks++;
       if (!matchesRequest(ctx, run.sessionId, world)) return ctx.fail("Unexpected search request");
       return ctx.reply(200, shopping(world));
     },
   });
   try {
-    const foreignTrace = randomBytes(16).toString("hex");
-    const foreign = await independentSearch(request, world.date, {
+    const unmarkedTrace = randomBytes(16).toString("hex");
+    const unmarked = await independentSearch(request, world.date, {
       baggage: "sp.session.id=" + run.sessionId,
-      traceparent: `00-${foreignTrace}-${randomBytes(8).toString("hex")}-01`,
+      traceparent: `00-${unmarkedTrace}-${randomBytes(8).toString("hex")}-01`,
     });
-    expect(foreign.status()).toBe(403);
+    expect(unmarked.status()).toBe(200);
+    expect(await unmarked.json()).toMatchObject({ flights: [{ flightNumber: "CT900" }] });
+    expect(callbacks).toBe(0);
     expect(run.history()).toEqual([]);
     await searchFlights(page, world);
     const expected = [{ operation: "search", attempt: 1, outcome: 200 }] satisfies ExpectedAttempt<Operation>[];
     const receipts = await run.verify(expected);
     assertReceipts(run.sessionId, receipts, expected);
-    expect(receipts[0].traceId).not.toBe(foreignTrace);
+    expect(callbacks).toBe(1);
+    expect(receipts[0].traceId).not.toBe(unmarkedTrace);
     await expect(page.locator("#flightList")).toContainText("DA100");
   } finally {
     await run.stop().finally(() => journey.attach(run.sessionId, run.history()));

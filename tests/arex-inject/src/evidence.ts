@@ -9,16 +9,25 @@ export function assertReceipts(owner: string, receipts: Delivery<Operation>[], e
   expect(receipts).toHaveLength(expected.length);
   expect(new Set(receipts.map(item => item.callId)).size).toBe(receipts.length);
   const traces = new Set<string>();
+  const replays = new Set<string>();
   for (const [index, item] of receipts.entries()) {
     expect(item).toMatchObject({ ...expected[index], sessionId: owner });
     expect(item.traceId).toMatch(/^(?!0{32}$)[0-9a-f]{32}$/);
+    expect(item.replayId).toMatch(/^(?!0{32}$)[0-9a-f]{32}$/);
+    expect(item.replayId).not.toBe(item.traceId);
     expect(item.selectedDigest).toBeTruthy();
     expect(item.deliveredDigest).toBe(item.selectedDigest);
     const previous = receipts[index - 1];
     const sameEntry = previous && ALL_TARGETS[previous.operation].entry === ALL_TARGETS[item.operation].entry
       && previous.operation !== item.operation;
-    if (sameEntry) expect(item.traceId).toBe(previous.traceId);
-    else expect(traces.has(item.traceId)).toBe(false);
+    if (sameEntry) {
+      expect(item.traceId).toBe(previous.traceId);
+      expect(item.replayId).toBe(previous.replayId);
+    } else {
+      expect(traces.has(item.traceId)).toBe(false);
+      expect(replays.has(item.replayId)).toBe(false);
+    }
+    replays.add(item.replayId);
     traces.add(item.traceId);
   }
 }

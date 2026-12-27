@@ -19,7 +19,7 @@ Keep the database private and dispose of it after the run.
 ## Read the evidence
 
 The runner compares Playwright attachments with native receipts and the
-provider log. Check the session, trace, call, operation, attempt, outcome
+provider log. Check the session, trace, replay ID, call, operation, attempt, outcome
 and payload digest for each delivery.
 
 - P20 expects the driver to report `FAIL` for an extra `ticketed` call after
@@ -29,5 +29,6 @@ and payload digest for each delivery.
   response. The report records page errors and presentation details separately.
 - C02 through C08 call `run.post` after a browser lookup. The change modal
   only links back to search.
-- X01 and X03 each allow one ordinary search that returns CT900. X02 checks
-  that a copied session with an unknown trace cannot consume attempt one.
+- X01, X02 and X03 each allow one ordinary search that returns CT900. X02
+  reuses the active session baggage without marking the request for replay.
+  The next marked search receives DA100 on attempt one.
