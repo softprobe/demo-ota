@@ -1,7 +1,6 @@
 # Classic Java injection tests
 
-See [the case catalog and source checks](https://github.com/softprobe/dev/issues/744)
-for the 88 Playwright tests. Each test calls `inject.start` with its own targets,
+Each of the [88 Playwright tests](specs/) calls `inject.start` with its own targets,
 chooses the provider response in `handle(ctx)`, verifies the ordered deliveries
 with `run.verify`, and calls `run.stop` in `finally`.
 
@@ -10,10 +9,23 @@ returns HTTP 402 for `authorize`. The browser receives HTTP 400 from Java.
 Arex must report five deliveries ending at `authorize`. PostgreSQL must
 contain the pending order and no payment.
 
-Use the [workspace runner and revisions tracked in #741](https://github.com/softprobe/dev/issues/741)
-to install the packed driver and browser tracing package in a disposable
-copy. The runner launches the published classic image, sets `OTA_BASE_URL`
+## Install and run
+
+Use Node.js 24.15 or later. From this directory, install the published
+`@softprobe/injection`, `@softprobe/e2e` and `@softprobe/tracing` packages
+pinned at 0.4.0 and list the cases without starting the demo.
+
+```sh
+npm ci --registry=https://registry.npmjs.org --ignore-scripts
+npm run typecheck
+npm test -- --list
+```
+
+For the full suite, follow the [Blackbox runner instructions](https://github.com/softprobe/blackbox/blob/f4a46848171b8f99023bcff03da4dad65855a5fb/tests/arex_hosted/README.md).
+The runner verifies a pinned copy of these tests, launches the published
+classic image with the Java agent mounted externally, sets `OTA_BASE_URL`
 and `OTA_DATABASE_URL`, and supplies the authenticated driver connection.
+The driver and agent connect directly to the same Blackbox listener.
 Keep the database private and dispose of it after the run.
 
 ## Read the evidence
