@@ -28,6 +28,17 @@ and `OTA_DATABASE_URL`, and supplies the authenticated driver connection.
 The driver and agent connect directly to the same Blackbox listener.
 Keep the database private and dispose of it after the run.
 
+## Check order lookup recovery
+
+Use a fresh paid reservation and a single browser session. Make the first airline
+lookup time out, then retry with the same confirmation number and surname.
+Verify the traveler sees an error after the first submission and the correct
+booking after the second. Inspect uncaught browser errors on both submissions.
+A successful retry alone does not establish that the error path worked.
+
+Compare the two Java deliveries with the browser responses and retain a
+recording of the full interaction. Use synthetic passenger data only.
+
 ## Read the evidence
 
 The runner compares Playwright attachments with native receipts and the
