@@ -1,0 +1,18 @@
+{
+  "handlers": [
+    "openOrders",
+    "searchAfterTimeout",
+    "retrySearch"
+  ],
+  "visible": "Booking Details",
+  "deliveries": [
+    {
+      "operation": "retrieve",
+      "outcome": "timeout"
+    },
+    {
+      "operation": "retrieve",
+      "outcome": 200
+    }
+  ]
+}
