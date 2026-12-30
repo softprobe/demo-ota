@@ -44,10 +44,18 @@ document.getElementById('searchOrderForm').addEventListener('submit', async (e) 
 function displayOrder(order) {
     document.getElementById('orderContainer').style.display = 'block';
     document.getElementById('orderConfirmation').textContent = order.confirmationNumber;
+    const { departureAirport, arrivalAirport } = order.flightInfo;
+    const count = order.passengers.length;
+    const { amount, currency, paymentStatus } = order.paymentInfo;
+    document.getElementById('orderRoute').textContent = `${departureAirport} → ${arrivalAirport}`;
+    document.getElementById('orderTravelers').textContent = `${count} ${count === 1 ? 'traveler' : 'travelers'}`;
+    document.getElementById('orderTotal').textContent = new Intl.NumberFormat('en-US', {
+        style: 'currency', currency, currencyDisplay: 'code'
+    }).format(amount);
     
     // Set status badge
     const statusBadge = document.getElementById('orderStatus');
-    statusBadge.textContent = order.status;
+    statusBadge.textContent = paymentStatus;
     statusBadge.className = 'status-badge';
     
     if (order.status === 'CONFIRMED') {
