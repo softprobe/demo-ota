@@ -201,12 +201,14 @@
         </div>
 
         <!-- Search Results Statistics -->
-        <div class="row mb-3">
-            <div class="col-md-6">
-                <span id="resultCount">0 results</span>
+        <div class="row align-items-center gy-2 mb-3">
+            <div class="col-md-4">
+                <span id="resultCount" aria-live="polite">0 results</span>
                 <i class="fas fa-info-circle text-muted ms-2"></i>
             </div>
-            <div class="col-md-6 text-end">
+            <div class="col-md-8 d-flex flex-wrap gap-2 align-items-center justify-content-md-end">
+                <label for="maxFare" class="small">Maximum fare</label>
+                <input type="number" min="0" step="0.01" id="maxFare" class="form-control form-control-sm w-auto" placeholder="Any price">
                 <select class="form-select form-select-sm d-inline-block w-auto" id="sortSelect">
                     <option value="best">Best</option>
                     <option value="price">Price</option>
