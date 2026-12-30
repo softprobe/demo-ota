@@ -21,7 +21,7 @@ document.addEventListener('DOMContentLoaded', function() {
     renderSummaryCards();
     renderFlightList();
     
-    // Bind sort event
+    document.getElementById('maxFare').addEventListener('input', renderFlightList);
     document.getElementById('sortSelect').addEventListener('change', function() {
         sortFlights(this.value);
     });
@@ -90,9 +90,16 @@ function renderSummaryCards() {
 // Render flight list
 function renderFlightList() {
     const flightList = document.getElementById('flightList');
-    const flights = searchResults.flights;
+    const maxFare = Number(document.getElementById('maxFare').value);
+    const flights = searchResults.flights.filter(flight =>
+        flight.fareOptions.some(fare => fare.price <= maxFare)
+    );
     
     document.getElementById('resultCount').textContent = `${flights.length} results`;
+    if (!flights.length) {
+        flightList.innerHTML = '<p class="text-muted text-center py-4">No flights match your budget.</p>';
+        return;
+    }
     
     flightList.innerHTML = flights.map((flight, index) => {
         const hasCo2Info = index === 1; // Second flight shows eco info
