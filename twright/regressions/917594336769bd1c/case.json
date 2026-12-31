@@ -1,0 +1,14 @@
+{
+  "handlers": [
+    "openOrders",
+    "findBooking",
+    "readStatuses"
+  ],
+  "visible": "CONFIRMED",
+  "deliveries": [
+    {
+      "operation": "retrieve",
+      "outcome": 200
+    }
+  ]
+}
