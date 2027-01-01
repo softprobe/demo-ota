@@ -1,0 +1,15 @@
+{
+  "handlers": [
+    "openHome",
+    "openOrders",
+    "fillLookup",
+    "submitAndObserve"
+  ],
+  "visible": "CONFIRMED",
+  "deliveries": [
+    {
+      "operation": "retrieve",
+      "outcome": 200
+    }
+  ]
+}
