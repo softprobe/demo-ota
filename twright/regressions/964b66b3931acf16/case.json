@@ -1,0 +1,15 @@
+{
+  "handlers": [
+    "openHome",
+    "openOrders",
+    "fillLookup",
+    "submitAndObserve"
+  ],
+  "visible": "LHR → CDG",
+  "deliveries": [
+    {
+      "operation": "retrieve",
+      "outcome": 200
+    }
+  ]
+}
